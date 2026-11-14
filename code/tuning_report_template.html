@@ -1,0 +1,122 @@
+<title>Tuning Results</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: status squares first, then one section per kind of tuning plot. Same look as the other water level reports. */
+:root{--bg:#f7f9f9;--fg:#10201f;--muted:#4e6160;--line:#d5dddc;--accent:#2a78d6;--good:#1f8a5b;--warn:#c9851a;--bad:#c9443a;--active:#10201f;--on-active:#f7f9f9;--mark:#e6eeed;--sans:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--accent:#3987e5;--good:#35a877;--warn:#d9992f;--bad:#dd5f54;--active:#e6eeed;--on-active:#121a1a;--mark:#1f2b2a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--accent:#3987e5;--good:#35a877;--warn:#d9992f;--bad:#dd5f54;--active:#e6eeed;--on-active:#121a1a;--mark:#1f2b2a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--sans);margin:0}
+main{max-width:1100px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:16px}
+main>*{min-width:0}
+h1{font-size:30px;line-height:1.15;font-weight:600;margin:0}
+h2{font-size:20px;font-weight:600;margin:26px 0 0}
+h3{font-size:14px;font-weight:600;margin:12px 0 4px}
+p{margin:0;max-width:75ch}.sub{color:var(--muted)}
+ul{margin:0;padding-left:20px;max-width:75ch;display:grid;gap:6px}
+.chart{width:100%;height:440px}
+.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button{font:500 13px var(--sans);padding:6px 10px;border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:var(--active);color:var(--on-active);border-color:var(--active)}
+button:focus-visible,.sq:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px}
+.group{display:grid;gap:4px}.group b{font-size:13px;font-weight:600}
+.squares{display:flex;flex-wrap:wrap;gap:3px}
+.sq{width:24px;height:24px;padding:0;border:0;border-radius:3px;color:#fff;font:600 12px/24px var(--sans);text-align:center;cursor:pointer}
+.sq.done,.key.done{background:var(--good)}.sq.partial,.key.partial{background:var(--warn)}.sq.todo,.key.todo{background:var(--bad)}.sq.sel{outline:2px solid var(--fg);outline-offset:1px}
+.key{display:inline-block;width:18px;height:18px;border-radius:3px;color:#fff;font:600 11px/18px var(--sans);text-align:center;vertical-align:-4px;margin-right:6px}
+#detail{border:1px solid var(--line);border-radius:4px;padding:12px 14px;display:grid;gap:8px}
+#detail table td:first-child{color:var(--muted);text-align:left}#detail table td{text-align:left;white-space:normal;word-break:break-word}
+.slices{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:10px}.slice{height:250px;min-width:0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:13px;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:5px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{font-weight:600;color:var(--muted)}
+#tbl td:first-child,#tbl th:first-child{text-align:left}
+code{font:13px var(--mono)}
+.info{border-top:1px solid var(--line);padding-top:8px;display:grid;gap:12px}
+</style>
+<main>
+<header style="display:grid;gap:8px"><h1>Tuning Results</h1><p class="sub" id="sub"></p></header>
+
+<h2>Experiment status</h2>
+<p>Each square is one config at one lead time. Click a square to see its settings and results.</p>
+<div class="legend"><span><span class="key done">✓</span>3 seeds done</span><span><span class="key partial">½</span>Started, or a one-seed run</span><span><span class="key todo">○</span>Not started</span></div>
+<div id="groups" style="display:grid;gap:12px"></div>
+<div id="detail"><span class="sub">Click a square above.</span></div>
+
+<h2>Parallel coordinates</h2>
+<p>Each line is one setup's average, running through its settings to its RMSE. Drag along any axis to keep only some lines. Darker lines have lower error. Only settings that vary are shown.</p>
+<div class="controls" id="scope1"></div>
+<div class="chart" id="c-par" role="img" aria-label="Parallel coordinates of settings and RMSE"></div>
+
+<h2>Slice plots</h2>
+<p>One panel per setting. Each dot is one model, and each bar is that value's average. A flat row of bars suggests the setting isn't doing much, though other settings also differ between runs until the grid finishes.</p>
+<div class="controls" id="scope2"></div>
+<div class="slices" id="slices"></div>
+
+<h2>Importance</h2>
+<p id="imp-note"></p>
+<div class="chart" id="c-imp" style="height:420px" role="img" aria-label="Share of RMSE variation lined up with each setting"></div>
+
+<h2>Trade-offs</h2>
+<p>Each dot is one setup's average, and lower left is better. The line joins setups that nothing else beats on both measures. A setup on the line is a fair choice depending on which measure matters more to you. Hourly models aren't in the jaggedness chart, because their steps are 10 times longer.</p>
+<div class="chart" id="c-tj" role="img" aria-label="RMSE against jaggedness"></div>
+<div class="chart" id="c-tt" role="img" aria-label="RMSE against training minutes"></div>
+
+<h2>All 24 h setups</h2>
+<div class="scroll"><table id="tbl"></table></div>
+
+<section class="info">
+<h2>Info</h2>
+<h3>How to read the RMSE here</h3>
+<p>Every 24 h model is scored against NOAA's 2023 water level on the on-the-hour rows that all of them share, which makes runs with different validation files, time steps and inputs comparable. These numbers differ a little from reports scored on all rows. K-fold runs aren't included, because they validate on different years.</p>
+<h3>What each plot shows</h3>
+<ul>
+<li><b>Parallel coordinates:</b> shows which combinations of settings end at low error.</li>
+<li><b>Slice:</b> shows how RMSE changes with one setting, including how much seeds vary.</li>
+<li><b>Importance:</b> eta squared, the share of RMSE variation that lines up with one setting on its own. It doesn't prove cause. Before the grid finishes, settings are mostly changed one at a time from a few baselines, so these numbers are rough. "Grid only" is the trustworthy view, because the grid crosses its settings evenly.</li>
+<li><b>Trade-off:</b> shows what you give up on one measure to gain on another.</li>
+<li><b>Status squares:</b> read from the config files in <code>configs/batches/</code> and the finished runs in <code>results.sqlite</code>.</li>
+</ul>
+<h3>Limits</h3>
+<ul>
+<li>Scores come from 2023, the same year that decided when models stopped. The test year isn't shown.</li>
+<li>Training time is inflated and uneven, because models share the CPU with others running at the same time.</li>
+<li>Grid search settings run with one seed, so a single grid result can be luck. The top 5 get repeated with more seeds.</li>
+</ul>
+<p class="sub">Rebuild this page with <code>python code/make_tuning_report.py</code>.</p>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.1.1/plotly.min.js"></script>
+<script>
+const D=__DATA__,css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim(),CFG={displayModeBar:false,responsive:true};
+document.getElementById('sub').textContent=`${D.runs.length} finished 24 h models scored on ${D.shared.toLocaleString()} shared rows. ${D.items.filter(i=>i.status==='done').length} of ${D.items.length} configs have all 3 seeds.`;
+let scope='all';
+const scoped=()=>scope==='grid'?D.runs.filter(r=>r.experiment.startsWith('grid_')):D.runs;
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+function byExp(runs){const m={};runs.forEach(r=>(m[r.experiment]=m[r.experiment]||[]).push(r));return Object.entries(m).map(([k,v])=>{const j=v.filter(r=>r.jag!=null);return{...v[0],experiment:k,rmse:mean(v.map(r=>r.rmse)),cf:mean(v.map(r=>r.cf)),minutes:mean(v.map(r=>r.minutes)),updates:mean(v.map(r=>r.updates)),jag:j.length?mean(j.map(r=>r.jag)):null,n:v.length}})}
+const varying=runs=>Object.keys(D.settings).filter(k=>new Set(runs.map(r=>String(r[k]))).size>1);
+const order=vals=>[...vals].sort((a,b)=>{const x=parseFloat(a),y=parseFloat(b);return isNaN(x)||isNaN(y)?String(a).localeCompare(String(b)):x-y});
+function base(y,x,extra={}){const f=css('--fg'),g=css('--line'),m=css('--muted');return Object.assign({paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{family:'IBM Plex Sans, system-ui, sans-serif',color:f,size:12},margin:{l:58,r:14,t:30,b:48},showlegend:false,xaxis:Object.assign({title:{text:x,font:{color:m}},gridcolor:g,linecolor:g,zeroline:false,tickfont:{color:m},automargin:true},extra.xaxis||{}),yaxis:Object.assign({title:{text:y,font:{color:m}},gridcolor:g,linecolor:g,zeroline:false,tickfont:{color:m},automargin:true},extra.yaxis||{})},extra.top||{})}
+function scopeButtons(id){const box=document.getElementById(id);[['all','All 24 h runs'],['grid','Grid only']].forEach(([v,t])=>{const b=document.createElement('button');b.textContent=t;b.dataset.scope=v;b.disabled=v==='grid'&&!D.grid_models;if(b.disabled)b.title='The grid search has not finished yet';b.onclick=()=>{scope=v;document.querySelectorAll('[data-scope]').forEach(x=>x.setAttribute('aria-pressed',x.dataset.scope===scope));drawScoped()};b.setAttribute('aria-pressed',v===scope);box.append(b)})}
+scopeButtons('scope1');scopeButtons('scope2');
+function drawPar(){const runs=byExp(scoped()),keys=varying(runs),dims=keys.map(k=>{const vals=order(new Set(runs.map(r=>String(r[k]))));return{label:D.settings[k],values:runs.map(r=>vals.indexOf(String(r[k]))),tickvals:vals.map((_,i)=>i),ticktext:vals,range:[-.3,Math.max(vals.length-1,1)+.3]}});
+ dims.push({label:'RMSE (cm)',values:runs.map(r=>r.rmse)});
+ Plotly.react('c-par',[{type:'parcoords',line:{color:runs.map(r=>r.rmse),colorscale:[[0,css('--accent')],[1,css('--line')]],showscale:true,colorbar:{title:{text:'RMSE (cm)'},thickness:12,tickfont:{color:css('--muted')}}},dimensions:dims,labelfont:{color:css('--fg'),size:11},tickfont:{color:css('--muted'),size:10},rangefont:{color:css('--muted'),size:9}}],{paper_bgcolor:'rgba(0,0,0,0)',font:{family:'IBM Plex Sans, system-ui, sans-serif',color:css('--fg')},margin:{l:50,r:70,t:60,b:30}},CFG)}
+function drawSlices(){const box=document.getElementById('slices'),runs=scoped();box.innerHTML='';varying(runs).forEach(k=>{const el=document.createElement('div');el.className='slice';box.append(el);const vals=order(new Set(runs.map(r=>String(r[k])))),a=css('--accent');
+ const dots={x:runs.map((r,i)=>vals.indexOf(String(r[k]))+((i*37%17)/17-.5)*.34),y:runs.map(r=>r.rmse),mode:'markers',marker:{size:5,color:a,opacity:.55},text:runs.map(r=>r.experiment+', seed '+r.seed),hovertemplate:'%{text}<br>%{y:.2f} cm<extra></extra>'};
+ const avg={x:vals.map((_,i)=>i),y:vals.map(v=>mean(runs.filter(r=>String(r[k])===v).map(r=>r.rmse))),mode:'markers',marker:{symbol:'line-ew',size:30,line:{width:3,color:css('--fg')}},hovertemplate:'Average %{y:.2f} cm<extra></extra>'};
+ Plotly.newPlot(el,[dots,avg],base('RMSE (cm)',D.settings[k],{xaxis:{tickvals:vals.map((_,i)=>i),ticktext:vals,range:[-.6,vals.length-.4]},top:{margin:{l:52,r:8,t:8,b:44}}}),CFG)})}
+function drawImp(){const v=D.importance[scope]||{},keys=Object.keys(v).sort((a,b)=>v[a]-v[b]);document.getElementById('imp-note').textContent=scope==='grid'?'Share of RMSE variation lined up with each setting across the grid, which crosses its settings evenly.':'Share of RMSE variation lined up with each setting on its own. Treat this as rough for now, because these runs mostly change one setting at a time. The grid view replaces it when that search finishes.';
+ Plotly.react('c-imp',[{type:'bar',orientation:'h',y:keys.map(k=>D.settings[k]),x:keys.map(k=>v[k]*100),marker:{color:css('--accent')},hovertemplate:'%{y}: %{x:.0f}%<extra></extra>'}],base('','Share of RMSE variation (%)',{top:{margin:{l:130,r:14,t:10,b:48}}}),CFG)}
+function pareto(runs,x){const s=[...runs].sort((a,b)=>a[x]-b[x]);let best=Infinity;return s.filter(r=>{if(r.rmse<best){best=r.rmse;return true}return false})}
+function drawTrade(id,x,title,log){const runs=byExp(scoped()).filter(r=>r[x]!=null),front=pareto(runs,x),a=css('--accent');
+ Plotly.react(id,[{x:front.map(r=>r[x]),y:front.map(r=>r.rmse),mode:'lines',line:{color:css('--fg'),width:1.5,shape:'hv'},hoverinfo:'skip'},{x:runs.map(r=>r[x]),y:runs.map(r=>r.rmse),mode:'markers',marker:{size:8,color:a,opacity:.75,line:{color:css('--bg'),width:1}},text:runs.map(r=>r.experiment),hovertemplate:'%{text}<br>'+title+' %{x:.2f}<br>RMSE %{y:.2f} cm<extra></extra>'},{x:front.map(r=>r[x]),y:front.map(r=>r.rmse),mode:'markers+text',marker:{size:9,color:css('--fg')},text:front.map(r=>r.experiment),textposition:'top right',textfont:{size:10,color:css('--muted')},hoverinfo:'skip'}],base('RMSE (cm)',title,{xaxis:log?{type:'log'}:{}}),CFG)}
+function table(){const runs=byExp(scoped()).sort((a,b)=>a.rmse-b.rmse),sd=e=>{const v=scoped().filter(r=>r.experiment===e).map(r=>r.rmse);if(v.length<2)return'';const m=mean(v);return Math.sqrt(v.reduce((s,x)=>s+(x-m)**2,0)/(v.length-1)).toFixed(2)};
+ let h='<thead><tr><th>Setup</th><th>Seeds</th><th>RMSE (cm)</th><th>Seed spread</th><th>Within ±15 cm</th><th>Jaggedness (cm)</th><th>Updates</th><th>Minutes</th><th>Inputs</th></tr></thead><tbody>';runs.slice(0,60).forEach(r=>h+=`<tr><td>${r.experiment}</td><td>${r.n}</td><td>${r.rmse.toFixed(2)}</td><td>${sd(r.experiment)}</td><td>${r.cf.toFixed(1)}%</td><td>${r.jag==null?'':r.jag.toFixed(2)}</td><td>${Math.round(r.updates).toLocaleString()}</td><td>${r.minutes.toFixed(1)}</td><td>${r.inputs.toLocaleString()}</td></tr>`);document.getElementById('tbl').innerHTML=h+'</tbody>'}
+function detail(i,btn){document.querySelectorAll('.sq.sel').forEach(x=>x.classList.remove('sel'));btn.classList.add('sel');const r=D.runs.filter(x=>x.experiment===i.experiment&&i.lead===24),scores=r.length?`<p>${r.length} model${r.length>1?'s':''} scored: average RMSE ${mean(r.map(x=>x.rmse)).toFixed(2)} cm on the shared rows.</p>`:'';const rows=Object.entries(i.settings).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('');document.getElementById('detail').innerHTML=`<b>${i.experiment}, ${i.lead} h</b><span class="sub">${i.done} of ${i.want} seeds finished. <code>configs/batches/${i.folder}/${i.experiment}.csv</code></span>${scores}<div class="scroll"><table>${rows}</table></div>`}
+function statusGrid(){const box=document.getElementById('groups'),mark={done:'✓',partial:'½',todo:'○'},label={done:'done',partial:'started',todo:'not started'},groups={};D.items.forEach(i=>(groups[i.folder]=groups[i.folder]||[]).push(i));Object.values(groups).forEach(list=>{const g=document.createElement('div');g.className='group';const n=list.filter(i=>i.status==='done').length;g.innerHTML=`<b>${list[0].group} <span class="sub" style="font-weight:400">(${list.filter(i=>i.done>0).length} of ${list.length} started)</span></b>`;const s=document.createElement('div');s.className='squares';list.forEach(i=>{const b=document.createElement('button');b.className='sq '+i.status;b.textContent=mark[i.status];b.title=`${i.experiment}, ${i.lead} h: ${label[i.status]}, ${i.done} of ${i.want} seeds`;b.setAttribute('aria-label',b.title);b.onclick=()=>detail(i,b);s.append(b)});g.append(s);box.append(g)})}
+function drawScoped(){drawPar();drawSlices();drawImp();drawTrade('c-tj','jag','Jaggedness (cm)',true);drawTrade('c-tt','minutes','Training time (min)',false);table()}
+statusGrid();drawScoped();
+try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawScoped);new MutationObserver(drawScoped).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})}catch(e){}
+</script>

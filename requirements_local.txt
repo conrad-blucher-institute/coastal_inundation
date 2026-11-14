@@ -1,0 +1,16 @@
+# Packages for v2_Coastal_Inundation_local.ipynb
+#
+#   conda create -n wl_local python=3.12 -y
+#   conda activate wl_local
+#   pip install -r requirements_local.txt
+#
+# keras matches the version Colab saved the existing models with, so models move between the two.
+tensorflow==2.20.0
+keras==3.13.2
+pandas<3
+numpy<2.5
+scikit-learn
+matplotlib
+plotly
+ipywidgets
+jupyterlab

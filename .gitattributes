@@ -1,0 +1,4 @@
+# Keep data and configs byte-for-byte on every computer. Their fingerprints are recorded with every result, and
+# converting line endings on Windows would change them even though the data is the same.
+data/** -text
+configs/** -text

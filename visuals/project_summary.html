@@ -1,0 +1,184 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"></head><body><title>Water Level Model Findings</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one reading column. Conclusions first, then open questions, then the chronology folded away. */
+:root{--bg:#f7f9f9;--fg:#10201f;--muted:#4e6160;--line:#d5dddc;--accent:#2a78d6;--wait:#8a5a10;--wait-bg:#f6ecd9;--mark:#e6eeed;--sans:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--accent:#6aa8ef;--wait:#e7bd76;--wait-bg:#2c2415;--mark:#1f2b2a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--accent:#6aa8ef;--wait:#e7bd76;--wait-bg:#2c2415;--mark:#1f2b2a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.6 var(--sans);margin:0}
+main{max-width:860px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:14px}
+main>*{min-width:0}
+h1{font-size:30px;line-height:1.15;font-weight:600;margin:0;text-wrap:balance}
+h2{font-size:21px;font-weight:600;margin:28px 0 0;text-wrap:balance}
+h3{font-size:15px;font-weight:600;margin:12px 0 0}
+p{margin:0;max-width:72ch}.sub{color:var(--muted)}
+ul{margin:0;padding-left:20px;max-width:72ch;display:grid;gap:6px}
+a{color:var(--accent)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:13px;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{font-weight:600;color:var(--muted)}
+td:first-child,th:first-child{text-align:left;white-space:normal;min-width:190px}
+table.text td,table.text th{text-align:left;white-space:normal}
+tr.best td{background:var(--mark);font-weight:600}
+.wait{background:var(--wait-bg);color:var(--wait);padding:8px 12px;border-radius:4px;font-size:14px}
+.wait b{font-weight:600}
+details{border-top:1px solid var(--line);padding:10px 0}details[open]{padding-bottom:16px}
+details>*:not(summary){margin-top:10px}
+summary{cursor:pointer;font-weight:600}summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+code{font:13px var(--mono)}
+.info{border-top:1px solid var(--line);padding-top:8px;display:grid;gap:12px}
+</style>
+<main>
+<header style="display:grid;gap:8px">
+<h1>Water Level Model Findings</h1>
+<p class="sub">Port Lavaca models, status as of November 7, 2026. All queued training has finished.</p>
+</header>
+
+<h2>Going live: POC models depend on POC far more than POC improves them</h2>
+<p><b>Port O'Connor adds about 0.4 cm at 24 h, but losing it can cost 8 cm.</b> The target is Port Lavaca, yet the model with POC mostly reads POC. Shift POC's readings up 10 cm and the forecast rises 7.9 cm. Shift Port Lavaca's own readings up 10 cm and the forecast falls 1.5 cm.</p>
+<p class="sub">1×10 model with POC, not normalized, 24 h lead, 3 seeds, NOAA 2023 validation. No model was retrained for these tests; each changes one sensor's inputs to a saved model. For comparison, a normalized model trained without POC scores 8.03 cm and 94.2% on the same rows.</p>
+<div class="scroll"><table>
+<thead><tr><th>What goes wrong</th><th>POC sensor: RMSE (cm)</th><th>POC sensor: within ±15 cm</th><th>Own sensor: RMSE (cm)</th><th>Own sensor: within ±15 cm</th></tr></thead>
+<tbody>
+<tr class="best"><td>Nothing</td><td>7.64</td><td>95.4%</td><td>7.64</td><td>95.4%</td></tr>
+<tr><td>Stuck for 3 h</td><td>7.81</td><td>94.9%</td><td>7.73</td><td>95.0%</td></tr>
+<tr><td>Stuck for 6 h</td><td>9.62</td><td>90.0%</td><td>8.01</td><td>94.2%</td></tr>
+<tr><td>Stuck for 12 h</td><td>15.85</td><td>60.6%</td><td>8.19</td><td>93.6%</td></tr>
+<tr><td>Stuck for 24 h</td><td>12.33</td><td>78.5%</td><td>9.03</td><td>91.2%</td></tr>
+<tr><td>Readings 10 cm too high</td><td>11.40</td><td>82.4%</td><td>7.70</td><td>95.0%</td></tr>
+</tbody></table></div>
+<ul>
+<li><b>It holds across leads and seeds.</b> Holding POC at its average at 32,000 updates raises RMSE by 14.59, 10.07, 8.30, 8.18 and 5.95 cm at 6, 12, 18, 24 and 48 h. Doing the same to Port Lavaca's own water level adds 1.82, 2.91, 2.32, 1.63 and 0.83 cm. All 5 seeds agree at every lead. The stuck and shifted tests were run at 24 h only. Stuck for 12 h scoring worse than 24 h may come from a reading frozen at the opposite point in the tide, which we haven't tested.</li>
+<li><b>The model needs POC less than it appears to.</b> The two stations carry overlapping information, so training can lean on either one. A model trained without POC recovers nearly all the accuracy, as the 8.03 cm above shows.</li>
+<li><b>Normalizing spreads the risk without removing it.</b> The normalized POC model is hurt by both sensors: holding either at its average gives 15 to 18 cm, and its own sensor stuck for 3 h already drops it to 89.9%. A 10 cm POC shift moves its forecast 11.2 cm.</li>
+<li><b>Why POC, possibly:</b> Port Lavaca's level matches POC's reading from 2 h earlier better than POC's reading at the same time (correlation 0.92 against 0.88 in 2023). That fits POC sitting closer to the Gulf, with changes reaching Port Lavaca later. This is a lead, not a tested cause.</li>
+<li><b>What this means for a live system:</b> keep a no-POC model running as a backup, and switch to it when POC is more than about 3 hours stale, since a stuck POC falls behind the backup between 3 and 4 h. Check POC's level for datum shifts before using it. Run these same tests on Rockport before relying on it at Cove Harbor.</li>
+</ul>
+
+<h2>Recommended setups so far</h2>
+<p class="sub">At 24 h on NOAA 2023 validation, 3 seeds. Both use 1 hidden layer, ReLU, dropout 0.2, batch 512, learning rate 0.001 and a 24 h lookback. Without a station, 10 neurons aren't enough: 1×10 scores 8.46 cm.</p>
+<div class="scroll"><table>
+<thead><tr><th>Setup</th><th>Normalized</th><th>Neurons</th><th>Parameters</th><th>RMSE (cm)</th><th>Within ±15 cm</th></tr></thead>
+<tbody>
+<tr><td>With a nearby station (POC)</td><td>No</td><td>10</td><td>14,461</td><td>7.64 ± 0.07</td><td>95.4%</td></tr>
+<tr><td>Without a nearby station</td><td>Yes</td><td>20</td><td>24,101</td><td>8.01, seeds 7.7 to 8.4</td><td>94.3%</td></tr>
+</tbody></table></div>
+
+<h2>What we know so far</h2>
+<ul>
+<li><b>Most of the setups we tried pass the 90% standard at 24 h, so extra complexity has to earn its place by scoring better and still working live.</b> The grid's best setting, normalized with 40 neurons and L2, reaches 7.47 cm against 7.64 cm for 1×10, more than the seed spread, and inference stays fast. But it fails the standard when Port Lavaca's own sensor is stuck for 6 h (88.6 to 89.7%), where 1×10 holds at 94.2%. So it needs a backup model for each sensor.</li>
+<li><b>Without a neighbor, a hard year can fail the standard.</b> In k-fold without POC, validating on 2020 gives 90.1% on average, with one seed at 89.5%. With POC, 2020 gives 90.8%. POC lowers RMSE in every year, by 0.32 to 1.30 cm and 0.70 cm on average, more than the 0.4 cm seen with one training year.</li>
+<li><b>More training years helped as much as POC did.</b> With POC, going from 1 to 5 years lowers RMSE from 7.73 to 7.16 cm. A short record at a new station could cost more than having no neighbor saves.</li>
+<li><b>Training data was the largest single factor.</b> The local 2022 file is about 39% missing. Moving to NOAA data accounted for more improvement than any model setting.</li>
+<li><b>Jaggedness comes through the wind inputs and fades with training, in every setup.</b> With training length controlled, all setups average 0.33 to 0.47 cm from 8,000 updates on. Most of the smoothing credited to POC was longer training. See the <a href="https://claude.ai/artifact/VUUxGywWAuvP7C5w2a2jRF">fixed-update findings</a>.</li>
+<li><b>Random starting wind weights explain most of the jaggedness in short runs.</b> In a 24 h test without POC, starting them at one-tenth size cut jaggedness from 1.46 to 0.32 cm at about the same training length, with no loss in accuracy. Starting at zero gives 0.25 cm, but leaves about 7 of 20 neurons unused. This hasn't been tested at other leads or with normalization.</li>
+<li><b>Port O'Connor helps most at short leads and at high water.</b> At equal training of 32,000 updates, the best setup with POC beats the best without by 1.00 cm at 6 h, 0.53 at 12 h, 0.14 at 18 h, 0.24 at 24 h and 0.36 at 48 h. Its gain on the highest water levels is larger than its overall gain at every lead.</li>
+<li><b>Without POC, normalize. With POC, it barely matters.</b> At equal training from 4,000 updates on, normalization lowers RMSE by 0.57 to 3.56 cm without POC, at every lead. With POC, the effect ranges from a 0.86 cm gain at 6 h to a 0.27 cm loss at 24 h.</li>
+<li><b>Dropout spreads the work across neurons.</b> At 24 h with dropout 0.2, turning off the most important neuron costs about 0.6 to 1 cm, or 3.5 cm in the setup that stops early. Without dropout, one neuron can carry the model: turning it off costs about 38 cm on average across seeds, and with L2 0.01 about half the neurons never fire.</li>
+<li><b>DropConnect doesn't beat dropout.</b> At 24 h with POC, DropConnect 0.1 scores 7.86 cm with 0.44 cm jaggedness, against 7.73 and 0.42 cm for dropout 0.2. It also leaves one neuron carrying the model: turning that neuron off costs about 42 cm, against 0.7 cm with dropout.</li>
+<li><b>Rain isn't proven.</b> On identical rows it gains 0.06 cm overall. One event shows a large gain, but that's 20 rows.</li>
+<li><b>The local 2023 file has false readings,</b> including several near 4.4 m when the real level was about 1.3 m. Future runs validate on NOAA.</li>
+</ul>
+
+<h2>Results at 24 h</h2>
+<p class="sub">Averages of 3 seeds, scored against NOAA on the same 60,321 rows. The first row is the baseline for the settings below it. Hourly models are scored on on-the-hour rows, where the baseline is 7.86 cm.</p>
+<div class="scroll"><table>
+<thead><tr><th>Setup</th><th>RMSE (cm)</th><th>Jaggedness (cm)</th><th>What it says</th></tr></thead>
+<tbody>
+<tr class="best"><td>Baseline: POC, not normalized, dropout 0.2</td><td>7.85</td><td>0.37</td><td style="text-align:left"></td></tr>
+<tr><td>1 h gap fill</td><td>7.74</td><td>0.32</td><td style="text-align:left">35% more training rows; small gain, near seed spread</td></tr>
+<tr><td>Cosine, 0.001 start</td><td>7.82</td><td>0.35</td><td style="text-align:left">No clear gain, takes longer</td></tr>
+<tr><td>Cosine, 0.003 start</td><td>7.83</td><td>0.32</td><td style="text-align:left">No clear gain, takes longer</td></tr>
+<tr><td>LR reducer</td><td>7.87</td><td>0.55</td><td style="text-align:left">Same accuracy, faster, a little less smooth</td></tr>
+<tr><td>Hourly, batch 64</td><td>7.88</td><td>n/a</td><td style="text-align:left">Same accuracy with a tenth of the inputs</td></tr>
+<tr><td>No dropout, L2 0.01</td><td>8.05</td><td>0.29</td><td style="text-align:left">Smooth but less accurate</td></tr>
+<tr><td>Dropout 0.2, L2 0.0001</td><td>8.12</td><td>0.31</td><td style="text-align:left">L2 on top of dropout hurts</td></tr>
+<tr><td>Surge target and inputs</td><td>8.56</td><td>1.25</td><td style="text-align:left">Stops early; worse so far</td></tr>
+<tr><td>No dropout, no L2</td><td>8.60</td><td>1.52</td><td style="text-align:left">Stops early at about 2,000 updates; dropout is helping</td></tr>
+<tr><td>Surge target only</td><td>11.49</td><td>0.60</td><td style="text-align:left">Much worse</td></tr>
+</tbody></table></div>
+
+<h2>Finished experiments</h2>
+<p class="sub">At 24 h on NOAA 2023 validation unless stated, with POC unless stated. All use 3 seeds except grid settings outside its top 5, which use one.</p>
+<div class="scroll"><table class="text">
+<thead><tr><th>Experiment</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Model size</td><td>1×10 scores 7.64 cm and 95.4%. 1×40 and 1×80 score 7.61 and 7.74 cm. Two layers are worse: 8.37 cm for 2×20 and 8.25 cm for 2×40. Nothing here shows the model is too small.</td></tr>
+<tr><td>More years</td><td>7.73 cm with 1 year, 7.36 with 2, 7.28 with 3 and 7.16 with 5, each ending in 2022.</td></tr>
+<tr><td>K-fold, 4 training years</td><td>Validating on 2019 to 2023 gives 7.42, 9.74, 7.69, 7.22 and 7.23 cm. Within ±15 cm is 90.8% for 2020, with one seed at 90.2%, and 94.4 to 95.8% otherwise. A hard year can sit close to the standard.</td></tr>
+<tr><td>Grid search, 144 settings</td><td>Dropout 0.2 averages 7.87 cm against 9.13 cm without it. With dropout 0.2, normalized and not average 7.90 and 7.83 cm. The best setting, confirmed with 3 seeds, is 7.47 ± 0.07 cm.</td></tr>
+<tr><td>Wind averaging</td><td>With POC at 6 minutes, 7.61 cm against 7.73, with jaggedness about halved, from 0.42 to 0.22 cm. Without POC at 6 minutes, RMSE barely changes, at 8.61 against 8.66 cm, but jaggedness falls from 1.46 to 0.36 cm. Hourly with POC is unchanged at 7.66 cm. Hourly without POC is worse: 9.22 against 8.11 cm.</td></tr>
+<tr><td>Marina's setup, normalized, no POC</td><td>7.09 cm at 12 h, 8.28 cm at 24 h, 10.27 cm at 48 h, with about 179 parameters at 24 h. It's 92.3% at 24 h and 86.1% at 48 h, the best 48 h result so far. No setup passes 90% at 48 h. Without normalization it scores about 11.8 cm at 24 h, likely because of the datum offset. It needs tide predictions.</td></tr>
+<tr><td>No station, size</td><td>Normalized 1×20 scores 8.01 cm and 94.3%; 1×10 scores 8.46 cm and 93.4%. Unlike with POC, 20 neurons earn their place.</td></tr>
+<tr><td>No station, k-fold, 4 training years</td><td>Validating on 2019 to 2023 gives 8.27, 10.20, 8.01, 8.52 and 7.78 cm, and 93.1, 90.1, 93.8, 93.3 and 94.5% within ±15 cm. One 2020 seed falls below 90%.</td></tr>
+<tr><td>Detour test, no POC</td><td>The dip, rise and second fall in validation error stays when wind is rescaled to water level's spread, and with no wind at all. Only normalizing removes it, so wind's scale isn't the cause. Rescaling wind does bring the score to the normalized level, 8.02 against 8.00 cm. See the <a href="https://claude.ai/artifact/Nef23tLjkNCyiQPAFmpJzr">loss curves</a>.</td></tr>
+
+<h2>Questions for the team</h2>
+<ul>
+<li><b>Dr. Tissot:</b> Did past models normalize inputs? Should the standard target be surge or water level? Do forecasts need 6-minute steps, or is hourly enough? What datum should plots state?</li>
+<li><b>Dr. Tissot:</b> How do we get Cove Harbor data from Hohonu?</li>
+<li><b>Hohonu sensors don't record wind.</b> Cove Harbor and Six Mile Park will need wind from nearby stations, which worked in the Espiritu Santo Bay models. A site far from any TCOON station would likely need a local water level sensor like Hohonu.</li>
+<li><b>Team:</b> What should a live forecast do when a neighbor station goes down: switch to a no-neighbor model, or issue nothing?</li>
+<li><b>Felix Fuentes:</b> What's the loss function?</li>
+<li><b>Juliet:</b> Can Colab move to the updated code and configs together?</li>
+<li><b>Decision still open:</b> Should testing also move to NOAA? NOAA has no 2024 wind for September.</li>
+</ul>
+
+<h2>Compared with Marina's setup</h2>
+<p class="sub">From her repository code. Her paper has only been searched, not read in full. Results for a version of her model on our data are under Finished experiments.</p>
+<div class="scroll"><table class="text">
+<thead><tr><th>Item</th><th>Marina</th><th>Ours, current best</th></tr></thead>
+<tbody>
+<tr><td>Hidden layers</td><td>1 layer, 2 sigmoid neurons</td><td>1 layer, 10 ReLU neurons with POC, 20 without</td></tr>
+<tr><td>Regularization</td><td>L2 (0.01)</td><td>Dropout 0.2</td></tr>
+<tr><td>Batch size</td><td>512</td><td>512</td></tr>
+<tr><td>Learning rate</td><td>0.0001, with a reducer (factor 0.1, patience 10)</td><td>0.001, fixed</td></tr>
+<tr><td>Early stopping patience</td><td>35</td><td>50</td></tr>
+<tr><td>Time step</td><td>Hourly</td><td>6 minutes</td></tr>
+<tr><td>Lookback</td><td>Up to 12 h</td><td>24 h</td></tr>
+<tr><td>Lead times</td><td>12 to 48 h</td><td>6 to 48 h</td></tr>
+<tr><td>Target</td><td>Surge</td><td>Water level</td></tr>
+<tr><td>Training data</td><td>5 years, under 2% missing</td><td>1 year, 0.23% wind missing</td></tr>
+</tbody></table></div>
+
+<h2>How we got here</h2>
+<details><summary>Why results dropped after the code changes</summary>
+<p>Juliet's earlier run reached 8.61 cm and 92.6% within ±15 cm on NOAA-matching hourly data with no gaps. The later drop came mostly from training data and early stopping. The October code reads data correctly: saved models fed by today's code reproduce their saved scores exactly. The earlier run had no water level leak, although its rain looked ahead into the future.</p>
+</details>
+<details><summary>Data checks against NOAA</summary>
+<ul>
+<li>Local 2022: 39.3% of water level missing, with 703 steps more than 10 cm off.</li>
+<li>Local 2023: 5.0% missing, 189 steps more than 10 cm off, and 8 false readings more than 50 cm off.</li>
+<li>Local 2024: 6.0% missing, and wind differs from NOAA for much of June to early August.</li>
+<li>Port O'Connor matches NOAA exactly after a datum offset of 3.479 m.</li>
+<li>Port Lavaca file labels run 6 minutes later than NOAA's time.</li>
+</ul>
+</details>
+<details><summary>The reporting bug</summary>
+<p>When <code>min_delta</code> was above 0, the code had three different ideas of "best." Early stopping kept the last epoch that beat the best by at least <code>min_delta</code>, the saved file held the true lowest validation loss, and the reported best epoch pointed at the lowest too. So a report could score one set of weights while the saved model was another. A <code>min_delta</code> of 0.001 was also about 10% of the loss here, which stopped training far too soon. Now everything comes from Keras's <code>restore_best_weights</code>, so all three match.</p>
+</details>
+<details><summary>Runs 1 to 14: one seed at 24 h</summary>
+<p>RMSE went from 12.39 cm (run 1) to 8.20 cm (run 12) by changing <code>min_delta</code>, training data and batch size, and adding POC. These runs first showed jaggedness tracking update count. With only one seed, several apparent effects didn't hold, including an early impression that normalization was the fix. See the <a href="https://claude.ai/artifact/XF7KQ6JJeBsU55S1xNAvpe">24 h run comparison</a>.</p>
+</details>
+<details><summary>3-seed batch, November 6</summary>
+<p>99 models covering POC by lead, schedules, L2 and dropout, hourly, surge and gap fill. See the <a href="https://claude.ai/artifact/TDuBUoaGDQUvzXrhHMu5CW">POC by lead time page</a> and the tuning results page.</p>
+</details>
+
+<section class="info">
+<h2>Info</h2>
+<h3>What the terms mean</h3>
+<ul>
+<li><b>RMSE:</b> typical prediction error, with large misses counted more heavily.</li>
+<li><b>Jaggedness:</b> median change between back-to-back 6-minute predictions. Observed water level is about 0.30 cm.</li>
+<li><b>Seed spread:</b> how much a result moves when only the random seed changes.</li>
+<li><b>Update:</b> one change to the model's weights. Batch 512 on one year gives about 125 per epoch.</li>
+<li><b>Held at average:</b> every reading from one sensor is replaced by that input's average, and the saved model is scored again. It shows how much the model uses that sensor, not how much accuracy the sensor adds.</li>
+<li><b>Stuck for N hours:</b> a sensor's readings from the last N hours all repeat the value from N hours before the forecast. Water level inputs cover the past 24 h.</li>
+<li><b>Backup model:</b> a model trained without the neighbor station, ready to take over. It hasn't been built as a live system.</li>
+</ul>
+<h3>Where the numbers come from</h3>
+<p>Results come from <code>Documents/wl_experiments/results.sqlite</code>, with configs in <code>configs/batches/</code>. Scores are on 2023, which also decided when models stopped, so they can run a little optimistic. The 2024 test year hasn't been looked at. One training year and one validation year say little about how results vary between years, which is what k-fold is for.</p>
+</section>
+</main>
+</body></html>

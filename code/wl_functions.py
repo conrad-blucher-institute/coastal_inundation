@@ -51,7 +51,7 @@ import pandas as pd
 
 # Machine Learning
 import keras
-from keras.callbacks import EarlyStopping, ModelCheckpoint
+from keras.callbacks import EarlyStopping
 from keras.layers import Dense, Input, Dropout, Normalization
 from keras.models import Sequential, load_model
 from sklearn.metrics import mean_squared_error, root_mean_squared_error, mean_absolute_error, median_absolute_error, r2_score
@@ -106,6 +106,10 @@ DATA_ROLES = {
                 'time_column': 'DateTime',
                 'timezone': 'America/Chicago',  # IEM hourly precip is local Central time (with daylight saving)
                 'columns': {'precip_in': 'precip_in'}},  # turned into 'precip' (mm, 6-min) by hourly_rain_to_6min
+    'tide':    {'detect_column': 'tide_pred_m',
+                'time_column': 'time_utc',
+                'timezone': 'UTC',
+                'columns': {'tide_pred_m': 'tide'}},     # NOAA tide prediction, only used by the surge targets
 }
 
 
@@ -251,7 +255,7 @@ def calculate_central_frequency_percentage(testing_label_array, predictions, cm)
   return float(np.mean(errors <= cm / 100) * 100)
 
 
-def evaluate_model(model, input_array, label_array, verbose = True):
+def evaluate_model(model, input_array, label_array, verbose = True, target_offset = None):
   """Calculates loss, makes predictions, and calculates Central Frequency (CF),
   Mean Squared Error (MSE), Root Mean Squared Error(RMSE), Mean Absolute Error (MAE),
   Median Absolute Error, and R-squared (R2)
@@ -265,11 +269,17 @@ def evaluate_model(model, input_array, label_array, verbose = True):
 
         verbose (bool): print the metrics
 
+        target_offset (array): for surge models, the tide at each target time. It's added to the labels and
+              predictions, so metrics and predictions are always in water level, in the station file's datum.
+
   Returns:
         (dict, array): metrics, predictions
   """
   test_loss = model.evaluate(input_array, label_array, batch_size = len(input_array), verbose = 0)
   predictions = model.predict(input_array, batch_size = len(input_array), verbose = 0).ravel()
+  if target_offset is not None:
+    label_array = label_array + target_offset
+    predictions = predictions + target_offset
 
   # Calculate evaluation metrics
   metrics = {'loss': float(test_loss),
@@ -475,21 +485,47 @@ def extract_input_output_arrays(df, job_specification, gap_fill_steps = 0):
   """
   input_specifications = job_specification['input_specifications']
   target_column = job_specification['target_column']
+  target_mode = job_specification['target']
 
   # 1. Keep only the columns this run uses
   base_columns = list(dict.fromkeys(spec['column'] for spec in input_specifications))
+  if target_mode != 'water_level':
+    base_columns.append(TIDE_COL)
   absent = [c for c in base_columns if c not in df.columns]
   if absent:
     raise KeyError(f"Column(s) {absent} not in the data. Columns found: {list(df.columns)}")
   df = df[base_columns].copy()
 
   # 2. Optionally fill short gaps (water level / wind only; rain is never filled)
+  #    gap_fill_steps counts 6-min steps, so filling happens before any change to hourly rows
   for column in job_specification.get('gap_fill_columns', []):
     df[column] = fill_short_gaps(df[column], gap_fill_steps)
+
+  # Optionally replace each wind value with its average over the past hour. Any missing step leaves it missing.
+  if job_specification['wind_average_steps'] > 0:
+    for column in [UWIND_COL, VWIND_COL]:
+      df[column] = df[column].rolling(job_specification['wind_average_steps']).mean()
+
+  # Hourly models: keep only the on-the-hour rows, on a full hourly grid so each shift below is exactly one hour
+  if job_specification['step_minutes'] == 60:
+    hours = pd.date_range(df.index.min().ceil('h'), df.index.max().floor('h'), freq='h', name=df.index.name)
+    df = df.reindex(hours)
 
   # 3. Build every input column (and the target) as one float32 array, straight from the shifted columns
   #    NOTE: shift's sign is the opposite of ours: shift(240) looks 240 steps into the PAST
   df = df.astype('float32')
+
+  # Surge = water level - predicted tide. Adding the same tide back gives water level in the station file's datum.
+  target_offset = np.zeros(len(df), dtype='float32')
+  surge_target = None
+  if target_mode != 'water_level':
+    lead_steps = job_specification['lead_steps']
+    target_offset = df[TIDE_COL].shift(-lead_steps).to_numpy()
+    surge = df[WL_COL] - df[TIDE_COL]
+    surge_target = surge.shift(-lead_steps).to_numpy()
+    if target_mode == 'surge_and_inputs':
+      df[WL_COL] = surge                # past station water levels become past surge too
+
   input_columns, input_data = [], []
   target_data = None
   for spec in input_specifications:
@@ -503,6 +539,8 @@ def extract_input_output_arrays(df, job_specification, gap_fill_steps = 0):
         input_columns.append(name)
         input_data.append(values)
   input_array = np.column_stack(input_data)
+  if surge_target is not None:
+    target_data = surge_target
 
   # 4. Drop rows where any input or the target is missing
   #    (dates at the beginning/end of the dataset or near data gaps don't have every input)
@@ -510,6 +548,7 @@ def extract_input_output_arrays(df, job_specification, gap_fill_steps = 0):
 
   return {'input_array': input_array[keep],
           'target_array': target_data[keep],
+          'target_offset': target_offset[keep],
           'datetime_index': df.index[keep],
           'input_columns': input_columns}
 
@@ -522,6 +561,7 @@ def extract_input_output_arrays(df, job_specification, gap_fill_steps = 0):
 # Column names in the notebook (set by DATA_ROLES in the data loading section)
 WL_COL, UWIND_COL, VWIND_COL, POC_COL = 'wl', 'uwind', 'vwind', 'pc_wl'
 RAIN_COL = 'precip'
+TIDE_COL = 'tide'
 STEPS_PER_HOUR = 10  # data is in 6-minute steps
 
 # A 6-min rain value depends on its own hour's total AND the next hour's (through the interpolation shape),
@@ -534,18 +574,48 @@ RAIN_PERFPROG_MAX_HRS = 18
 REQUIRED_SETTINGS = ['location', 'train_files', 'val_files', 'test_files', 'lead_hrs', 'rain', 'rain_future_hrs',
                      'poc', 'train_gap_fill', 'val_gap_fill', 'test_gap_fill', 'normalize', 'lookback_hrs', 'layers', 'neurons',
                      'dropout', 'activation', 'epochs',
-                     'patience', 'min_delta', 'n_models', 'seed']
+                     'patience', 'min_delta', 'n_models', 'seed',
+                     'batch_size', 'learning_rate', 'lr_schedule', 'lr_factor', 'lr_patience', 'lr_min', 'l2',
+                     'target', 'step_minutes', 'dropconnect', 'wind_init_scale', 'wind_average_minutes', 'wind_inputs']
 # Lists of data files (testing results only appear in the separate VAL+TEST report)
 FILE_SETTINGS = ['train_files', 'val_files', 'test_files']
 # These can be one value for every lead time, or one value per lead time ("0.15;0.1;0.1")
 PER_LEAD_SETTINGS = ['lookback_hrs', 'layers', 'neurons', 'dropout', 'activation', 'epochs', 'patience', 'min_delta']
 WHOLE_NUMBER_SETTINGS = ['rain_future_hrs', 'train_gap_fill', 'val_gap_fill', 'test_gap_fill', 'lookback_hrs', 'layers', 'neurons', 'epochs',
-                         'patience', 'n_models', 'seed']
-DECIMAL_SETTINGS = ['dropout', 'min_delta']
+                         'patience', 'n_models', 'seed', 'lr_patience', 'step_minutes', 'wind_average_minutes']
+DECIMAL_SETTINGS = ['dropout', 'min_delta', 'learning_rate', 'lr_factor', 'lr_min', 'l2', 'dropconnect', 'wind_init_scale']
 CHOICES = {'rain': ['off', 'reported', 'to_now', 'perfprog'],
            'poc': ['yes', 'no'],
            'normalize': ['yes', 'no'],
-           'activation': ['relu', 'tanh', 'sigmoid']}
+           'activation': ['relu', 'tanh', 'sigmoid'],
+           'lr_schedule': ['none', 'plateau', 'cosine'],
+           'wind_inputs': ['as_is', 'match_wl', 'none'],
+           'target': ['water_level', 'surge', 'surge_and_inputs']}
+
+# There are no default values: a missing setting is an error, and this is what the error suggests adding.
+# These values give the behavior from before the setting existed (the setting "turned off").
+MISSING_SETTING_HELP = {
+    'batch_size': 'batch_size,full,"rows per weight update: full (one update per epoch) or a whole number"',
+    'learning_rate': 'learning_rate,0.001,"Adam starting learning rate (0.001 is the Keras default)"',
+    'lr_schedule': 'lr_schedule,none,"none | plateau (cut when val loss stalls) | cosine (smooth drop over all epochs, no early stopping)"',
+    'lr_factor': 'lr_factor,0,"plateau only: multiply the learning rate by this at each cut; 0 otherwise"',
+    'lr_patience': 'lr_patience,0,"plateau only: epochs without improvement before a cut; 0 otherwise"',
+    'lr_min': 'lr_min,0,"plateau and cosine: lowest learning rate; 0 when lr_schedule is none"',
+    'l2': 'l2,0,"L2 weight penalty on hidden layers (0 = off)"',
+    'target': 'target,water_level,"water_level | surge (target only) | surge_and_inputs (target and past station water level); surge needs a tide file"',
+    'step_minutes': 'step_minutes,6,"time step of rows and inputs: 6 | 60"',
+    'dropconnect': 'dropconnect,0,"share of hidden layer connections dropped while training (0 = off)"',
+    'wind_init_scale': 'wind_init_scale,1,"multiplies the starting weights from wind inputs to the first hidden layer (1 = normal, 0 = start at zero)"',
+    'wind_average_minutes': 'wind_average_minutes,0,"average wind over the past this many minutes: 0 (off) | 60"',
+    'wind_inputs': 'wind_inputs,as_is,"as_is | match_wl (scale wind so its spread equals water level\'s; needs normalize no) | none (no wind inputs)"',
+}
+
+
+def missing_setting_message(name):
+    """Error text for a setting that isn't in the config, with the line to add when there's a suggestion"""
+    if name in MISSING_SETTING_HELP:
+        return f"'{name}' is missing. To keep the behavior it had before this setting existed, add this line: {MISSING_SETTING_HELP[name]}"
+    return f"'{name}' is missing"
 
 
 def split_list(text):
@@ -596,7 +666,7 @@ def read_config_file(path):
             problems.append(f"'{name}' is not a known setting")
     for name in REQUIRED_SETTINGS:
         if name not in raw:
-            problems.append(f"'{name}' is missing")
+            problems.append(missing_setting_message(name))
         elif raw[name] == '':
             problems.append(f"'{name}' has no value")
     if problems:
@@ -631,7 +701,11 @@ def read_config_file(path):
 
         values = []
         for text in texts:
-            if name in WHOLE_NUMBER_SETTINGS:
+            if name == 'batch_size':
+                value = 'full' if text.lower() == 'full' else to_number(text, whole=True)
+                if value is None or (value != 'full' and value < 1):
+                    problems.append(f"batch_size: '{text}' must be full or a whole number above 0")
+            elif name in WHOLE_NUMBER_SETTINGS:
                 value = to_number(text, whole=True)
                 if value is None:
                     problems.append(f"{name}: '{text}' is not a whole number")
@@ -671,7 +745,47 @@ def read_config_file(path):
             problems.append(f"{name} can't be negative")
     if per_lead['n_models'][0] < 1:
         problems.append("n_models must be at least 1")
+    if per_lead['learning_rate'][0] <= 0:
+        problems.append("learning_rate must be above 0")
+    if per_lead['l2'][0] < 0:
+        problems.append("l2 can't be negative")
+    if not 0 <= per_lead['dropconnect'][0] < 1:
+        problems.append("dropconnect must be from 0 up to (not including) 1")
+    if per_lead['wind_init_scale'][0] < 0:
+        problems.append("wind_init_scale can't be negative")
+    if per_lead['wind_average_minutes'][0] not in [0, 60]:
+        problems.append("wind_average_minutes must be 0 or 60")
+    if per_lead['wind_inputs'][0] == 'match_wl' and per_lead['normalize'][0] == 'yes':
+        problems.append("wind_inputs match_wl needs normalize no")
+    if per_lead['wind_inputs'][0] == 'none' and (per_lead['wind_average_minutes'][0] != 0 or per_lead['wind_init_scale'][0] != 1):
+        problems.append("wind_inputs none needs wind_average_minutes 0 and wind_init_scale 1")
+    if per_lead['step_minutes'][0] not in [6, 60]:
+        problems.append("step_minutes must be 6 or 60")
+    if per_lead['step_minutes'][0] == 60 and rain != 'off':
+        problems.append("step_minutes 60 needs rain off (hourly rain inputs aren't set up yet)")
+    if per_lead['target'][0] != 'water_level':
+        for name in FILE_SETTINGS:
+            tide_files = [f for f in split_list(raw[name]) if 'tide' in f.lower()]
+            if len(tide_files) == 0:
+                problems.append(f"target {per_lead['target'][0]} needs a tide prediction file in {name}")
+    schedule = per_lead['lr_schedule'][0]
+    lr_factor, lr_patience, lr_min = per_lead['lr_factor'][0], per_lead['lr_patience'][0], per_lead['lr_min'][0]
+    if schedule == 'none' and (lr_factor != 0 or lr_patience != 0 or lr_min != 0):
+        problems.append("lr_factor, lr_patience and lr_min must be 0 when lr_schedule is none")
+    if schedule == 'plateau' and not (0 < lr_factor < 1 and lr_patience >= 1 and lr_min >= 0):
+        problems.append("lr_schedule plateau needs lr_factor between 0 and 1, lr_patience of at least 1, and lr_min of at least 0")
+    if schedule == 'cosine' and (lr_factor != 0 or lr_patience != 0 or lr_min < 0):
+        problems.append("lr_schedule cosine needs lr_factor 0, lr_patience 0, and lr_min of at least 0")
+    if lr_min >= per_lead['learning_rate'][0]:
+        problems.append("lr_min must be below learning_rate")
     for i in range(len(leads)):
+        # A cosine schedule must run its full length, or the learning rate never finishes dropping
+        if schedule == 'cosine' and per_lead['patience'][i] != 0:
+            problems.append("patience must be 0 when lr_schedule is cosine (it runs all its epochs and keeps the best one)")
+        if schedule != 'cosine' and per_lead['patience'][i] < 1:
+            problems.append("patience must be at least 1 unless lr_schedule is cosine")
+        if schedule == 'plateau' and per_lead['patience'][i] <= lr_patience:
+            problems.append("patience must be above lr_patience, or early stopping fires before the learning rate is cut")
         if per_lead['lookback_hrs'][i] < 1:
             problems.append("lookback_hrs must be at least 1")
         if rain == 'reported' and per_lead['lookback_hrs'][i] <= RAIN_REPORT_DELAY_HRS:
@@ -776,19 +890,22 @@ def input_windows(cfg):
 
 
 def make_job_spec(cfg):
-    """Builds the job_specification dict for one lead time (hours -> 6-min steps)"""
-    lead = cfg['lead_hrs'] * STEPS_PER_HOUR
-    back = -cfg['lookback_hrs'] * STEPS_PER_HOUR
+    """Builds the job_specification dict for one lead time (hours -> steps of step_minutes)"""
+    steps_per_hour = 60 // cfg['step_minutes']
+    lead = cfg['lead_hrs'] * steps_per_hour
+    back = -cfg['lookback_hrs'] * steps_per_hour
 
     # Water level and wind are always inputs
     input_specifications = [{'column': WL_COL, 'lag_range': (back, 0)},
-                            {'column': WL_COL, 'lag_range': (lead, lead)},  # this one becomes the target column
-                            {'column': UWIND_COL, 'lag_range': (back, lead)},
-                            {'column': VWIND_COL, 'lag_range': (back, lead)}]
-    gap_fill_columns = [WL_COL, UWIND_COL, VWIND_COL]
+                            {'column': WL_COL, 'lag_range': (lead, lead)}]  # this one becomes the target column
+    gap_fill_columns = [WL_COL]
+    if cfg['wind_inputs'] != 'none':
+        input_specifications += [{'column': UWIND_COL, 'lag_range': (back, lead)},
+                                 {'column': VWIND_COL, 'lag_range': (back, lead)}]
+        gap_fill_columns += [UWIND_COL, VWIND_COL]
 
     if cfg['rain'] != 'off':
-        rain_end = cfg['rain_end_hrs'] * STEPS_PER_HOUR
+        rain_end = cfg['rain_end_hrs'] * steps_per_hour
         input_specifications.append({'column': RAIN_COL, 'lag_range': (back, rain_end)})
 
     if cfg['poc'] == 'yes':
@@ -797,7 +914,11 @@ def make_job_spec(cfg):
 
     return {'target_column': f'{WL_COL}_t+{lead}',
             'input_specifications': input_specifications,
-            'gap_fill_columns': gap_fill_columns}
+            'gap_fill_columns': gap_fill_columns,
+            'target': cfg['target'],
+            'lead_steps': lead,
+            'step_minutes': cfg['step_minutes'],
+            'wind_average_steps': cfg['wind_average_minutes'] // 6}
 
 
 def make_run_name(cfg, model_num):
@@ -805,7 +926,29 @@ def make_run_name(cfg, model_num):
     return f"{cfg['experiment']}_{cfg['lead_hrs']}h_m{model_num}"
 
 
-def build_model(cfg, x_train):
+@keras.saving.register_keras_serializable(package='wl')
+class DropConnectDense(Dense):
+    """A Dense layer that randomly drops individual connections (weights) while training. Dropout drops whole neurons' outputs.
+    Kept weights are scaled up by 1 / (1 - rate) so the average signal stays the same, as Keras's Dropout does."""
+    def __init__(self, units, rate=0.0, **kwargs):
+        super().__init__(units, **kwargs)
+        self.rate = rate
+        self.mask_seed = keras.random.SeedGenerator()
+
+    def call(self, inputs, training=None):
+        kernel = self.kernel
+        if training and self.rate > 0:
+            kernel = keras.random.dropout(keras.ops.ones_like(kernel), self.rate, seed=self.mask_seed) * kernel
+        outputs = keras.ops.matmul(inputs, kernel)
+        if self.use_bias:
+            outputs = outputs + self.bias
+        return self.activation(outputs) if self.activation is not None else outputs
+
+    def get_config(self):
+        return {**super().get_config(), 'rate': self.rate}
+
+
+def build_model(cfg, x_train, input_columns):
     """Same MLP as before, with the sizes coming from the config"""
     model = Sequential()
     model.add(Input(shape=(x_train.shape[1],)))  # fixes the input size, so a loaded model can check it
@@ -816,16 +959,48 @@ def build_model(cfg, x_train):
         normalizer.adapt(x_train)
         model.add(normalizer)
 
+    # Optionally scale each wind input so its spread equals water level's. Water level is left as it is. The scale is saved inside the model file.
+    if cfg['wind_inputs'] == 'match_wl':
+        divide_by = np.ones(x_train.shape[1])
+        groups = np.array([name.split('_t')[0] for name in input_columns])
+        for column in [UWIND_COL, VWIND_COL]:
+            divide_by[groups == column] = x_train[:, groups == column].std() / x_train[:, groups == WL_COL].std()
+        model.add(Normalization(mean = np.zeros(x_train.shape[1]), variance = divide_by ** 2))
+
     # Hidden layer(s), each followed by a dropout layer
+    regularizer = keras.regularizers.L2(cfg['l2']) if cfg['l2'] > 0 else None
     for _ in range(cfg['layers']):
-        model.add(Dense(units = cfg['neurons'], activation = cfg['activation']))
+        if cfg['dropconnect'] > 0:
+            model.add(DropConnectDense(units = cfg['neurons'], rate = cfg['dropconnect'], activation = cfg['activation'], kernel_regularizer = regularizer))
+        else:
+            model.add(Dense(units = cfg['neurons'], activation = cfg['activation'], kernel_regularizer = regularizer))
         model.add(Dropout(rate = cfg['dropout']))
 
-    # Output Layer outputs one value (water level at the lead time)
+    # Output Layer outputs one value (water level or surge at the lead time)
     model.add(Dense(1, kernel_initializer = 'normal'))
 
-    model.compile(loss = 'mean_squared_error', optimizer = 'adam')
+    # Optionally shrink the starting weights from the wind inputs, leaving every other weight's start as it was
+    if cfg['wind_init_scale'] != 1:
+        first_hidden = next(layer for layer in model.layers if isinstance(layer, Dense))
+        wind = [i for i, name in enumerate(input_columns) if name.startswith((UWIND_COL, VWIND_COL))]
+        kernel = first_hidden.kernel.numpy()
+        kernel[wind] *= cfg['wind_init_scale']
+        first_hidden.kernel.assign(kernel)
+
+    # A cosine schedule falls smoothly from learning_rate to lr_min over every update of the run
+    learning_rate = cfg['learning_rate']
+    if cfg['lr_schedule'] == 'cosine':
+        updates_per_epoch = int(np.ceil(len(x_train) / resolve_batch_size(cfg, len(x_train))))
+        learning_rate = keras.optimizers.schedules.CosineDecay(
+            initial_learning_rate = cfg['learning_rate'], decay_steps = cfg['epochs'] * updates_per_epoch,
+            alpha = cfg['lr_min'] / cfg['learning_rate'])
+    model.compile(loss = 'mean_squared_error', optimizer = keras.optimizers.Adam(learning_rate = learning_rate))
     return model
+
+
+def resolve_batch_size(cfg, n_rows):
+    """The batch_size setting as a number of rows ('full' = every training row, so one update per epoch)"""
+    return n_rows if cfg['batch_size'] == 'full' else cfg['batch_size']
 
 
 def build_arrays(df, cfg, gap_fill_hrs):
@@ -842,6 +1017,9 @@ def check_experiment_data(experiment):
                 if spec['column'] not in df.columns:
                     raise ValueError(f"{experiment['name']}: the {split} have no '{spec['column']}' data "
                                      f"(files: {', '.join(experiment[split])}). Columns found: {list(df.columns)}")
+            if cfg['target'] != 'water_level' and TIDE_COL not in df.columns:
+                raise ValueError(f"{experiment['name']}: target {cfg['target']} needs tide predictions, but the {split} "
+                                 f"have no '{TIDE_COL}' data (files: {', '.join(experiment[split])})")
 
 
 def try_download(path):
@@ -862,6 +1040,11 @@ def append_csv(row, csv_path):
     pd.concat([old, pd.DataFrame([row])], ignore_index=True).to_csv(csv_path, index=False)
 
 
+def fill_saved_cfg(cfg):
+    """Settings for models saved before a setting existed, which is what those models actually used. Config files still need every setting."""
+    return {'target': 'water_level', 'step_minutes': 6, 'dropconnect': 0, 'wind_init_scale': 1, 'wind_average_minutes': 0, 'wind_inputs': 'as_is', **cfg}
+
+
 def load_run(model_path):
     """Loads a saved model + its config, rebuilds the VALIDATION inputs exactly as in training,
     and evaluates. The testing set is never touched.
@@ -874,6 +1057,7 @@ def load_run(model_path):
     run_name = model_path.name[:-len('_model.keras')]
     saved = json.loads((model_path.parent / f"{run_name}_config.json").read_text())
     cfg = saved['cfg']
+    cfg = fill_saved_cfg(cfg)
 
     # Warn if a data file changed since training
     for file_name, fingerprint in saved['data_fingerprints'].items():
@@ -889,9 +1073,9 @@ def load_run(model_path):
         raise ValueError("The inputs rebuilt now don't match the ones this model was trained on.")
 
     print(f"Loaded {run_name}: {val['input_array'].shape[0]:,} validation rows x {val['input_array'].shape[1]:,} inputs\n")
-    metrics, predictions = evaluate_model(model, val['input_array'], val['target_array'])
+    metrics, predictions = evaluate_model(model, val['input_array'], val['target_array'], target_offset = val['target_offset'])
     return {'model': model, 'cfg': cfg, 'run_name': run_name,
-            'x_val': val['input_array'], 'y_val': val['target_array'], 'predictions': predictions,
+            'x_val': val['input_array'], 'y_val': val['target_array'] + val['target_offset'], 'predictions': predictions,
             'datetime_index': val['datetime_index'], 'input_columns': val['input_columns'], 'metrics': metrics}
 
 
@@ -2598,6 +2782,150 @@ def report_and_save(session_dir, experiment_name, session_id):
     print(f"  Saved report: {report_path.name}")
 
 
+# ---------------------------------------------------------------- results database
+# One SQLite file holds every run: settings, scores, predictions, loss history and the .keras model.
+# Reports and tables are built from it. Several processes on this computer can write to it, each waiting its turn.
+# Don't write to one file from two computers or through a synced folder: give each its own file and use merge_databases.
+
+import sqlite3
+
+WRITE_RUN_FILES = True  # False = only the database gets results (no CSVs, plots or per-run folders)
+
+RUN_NUMBER_COLUMNS = ['lead_hrs', 'model_num', 'seed_used', 'train_rows', 'val_rows', 'test_rows', 'n_inputs',
+                      'updates_per_epoch', 'best_epoch', 'epochs_trained', 'updates_to_best', 'best_val_loss',
+                      'train_seconds', 'seconds_per_epoch', 'rmse', 'mae', 'medae', 'r2', 'cf_15cm', 'cf_5cm', 'cf_1cm',
+                      'jagged_cm']
+RUN_TEXT_COLUMNS = ['session', 'experiment', 'run_name', 'location', 'status', 'config_file', 'config_fingerprint', 'commit_id',
+                    'train_files', 'val_files', 'test_files']
+
+
+def results_db_path():
+    return Path(OUT_DIR) / 'results.sqlite'
+
+
+def open_db(path = None):
+    """Opens the results database, creating its tables if needed. Waits up to 2 min if another process is writing."""
+    connection = sqlite3.connect(path or results_db_path(), timeout = 120)
+    columns = ', '.join([f"{c} REAL" for c in RUN_NUMBER_COLUMNS] + [f"{c} TEXT" for c in RUN_TEXT_COLUMNS])
+    connection.executescript(f"""
+        CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, {columns}, created_utc TEXT, settings_json TEXT,
+                                         history_json TEXT, model_keras BLOB);
+        CREATE TABLE IF NOT EXISTS predictions (run_id TEXT, split TEXT, issue_time_ns BLOB, observed_m BLOB, predicted_m BLOB,
+                                                PRIMARY KEY (run_id, split));
+        CREATE TABLE IF NOT EXISTS test_scores (run_id TEXT PRIMARY KEY, rows REAL, rmse REAL, mae REAL, medae REAL, r2 REAL,
+                                                cf_15cm REAL, cf_5cm REAL, cf_1cm REAL);
+        CREATE TABLE IF NOT EXISTS update_curve (session TEXT, experiment TEXT, config_fingerprint TEXT, lead_hrs REAL, seed REAL, updates REAL, rmse REAL,
+                                                 cf_15cm REAL, r2 REAL, rmse_top5 REAL, jagged_cm REAL, ablation_json TEXT, val_files TEXT, train_seconds REAL,
+                                                 PRIMARY KEY (experiment, config_fingerprint, lead_hrs, seed, updates));
+    """)
+    # Older databases don't have the data file columns yet: add them, and fill them from each run's saved settings
+    existing = [info[1] for info in connection.execute("PRAGMA table_info(runs)")]
+    with connection:
+        if 'val_files' not in existing:
+            for name in FILE_SETTINGS:
+                connection.execute(f"ALTER TABLE runs ADD COLUMN {name} TEXT")
+        for run_id, settings_json in connection.execute("SELECT run_id, settings_json FROM runs WHERE val_files IS NULL").fetchall():
+            cfg = json.loads(settings_json)['cfg']
+            connection.execute("UPDATE runs SET train_files = ?, val_files = ?, test_files = ? WHERE run_id = ?",
+                               (';'.join(cfg['train_files']), ';'.join(cfg['val_files']), ';'.join(cfg['test_files']), run_id))
+    return connection
+
+
+def jaggedness_cm(datetime_index, predicted):
+    """Median size of the change between back-to-back predictions, in cm"""
+    gaps = np.diff(datetime_index.asi8)
+    return float(np.median(np.abs(np.diff(predicted))[gaps == gaps.min()]) * 100)
+
+
+def save_run_to_db(row, cfg, saved, history, model_file, val, y_val_level, predictions, test, test_results):
+    """Saves one finished model to the results database. A failed save never stops training."""
+    try:
+        run_id = f"{row['session']}/{row['run_name']}"
+        values = dict(row)
+        values['commit_id'] = row.get('commit')
+        values['updates_to_best'] = (row['best_epoch'] + 1) * row['updates_per_epoch']
+        values['jagged_cm'] = jaggedness_cm(val['datetime_index'], predictions)
+        settings = {'cfg': cfg, 'experiment_settings': saved['experiment_settings'], 'input_columns': saved['input_columns'],
+                    'data_fingerprints': saved['data_fingerprints'], 'architecture': saved['architecture']}
+        names = RUN_NUMBER_COLUMNS + RUN_TEXT_COLUMNS
+        connection = open_db()
+        with connection:
+            connection.execute(
+                f"INSERT OR REPLACE INTO runs (run_id, {', '.join(names)}, created_utc, settings_json, history_json, model_keras) "
+                f"VALUES ({', '.join('?' * (len(names) + 5))})",
+                [run_id] + [values.get(n) for n in names] +
+                [datetime.utcnow().isoformat(timespec='seconds'), json.dumps(settings, default=str),
+                 json.dumps(history.to_dict('list'), default=float), Path(model_file).read_bytes()])
+            # Predictions go in as compact arrays: about 4 bytes a number, where a CSV uses 15 to 20
+            sets = [('val', val['datetime_index'], y_val_level, predictions)]
+            if test_results is not None:
+                sets.append(('test', test['datetime_index'], test_results[2], test_results[1]))
+            for split, index, observed, predicted in sets:
+                connection.execute("INSERT OR REPLACE INTO predictions VALUES (?, ?, ?, ?, ?)",
+                                   (run_id, split, index.asi8.astype('int64').tobytes(),
+                                    np.asarray(observed, dtype='float32').tobytes(),
+                                    np.asarray(predicted, dtype='float32').tobytes()))
+            if test_results is not None:
+                m = test_results[0]
+                connection.execute("INSERT OR REPLACE INTO test_scores VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                   (run_id, len(test['target_array']), m['rmse'], m['mae'], m['medae'], m['r2'],
+                                    m['cf_15cm'], m['cf_5cm'], m['cf_1cm']))
+        connection.close()
+    except Exception:
+        traceback.print_exc()
+        print(f"⚠ {row['run_name']}: couldn't save to the results database. Training continues.")
+
+
+def load_runs(where = "status = 'ok'", params = (), path = None):
+    """The runs table as a DataFrame, without the big columns. e.g. load_runs("experiment = ? AND lead_hrs = ?", ('r12', 24))"""
+    columns = ', '.join(['run_id'] + RUN_NUMBER_COLUMNS + RUN_TEXT_COLUMNS + ['created_utc'])
+    connection = open_db(path)
+    table = pd.read_sql_query(f"SELECT {columns} FROM runs WHERE {where}", connection, params = params)
+    connection.close()
+    return table
+
+
+def load_predictions(run_id, split = 'val', path = None):
+    """One run's predictions as a DataFrame indexed by issue time (UTC)"""
+    connection = open_db(path)
+    found = connection.execute("SELECT issue_time_ns, observed_m, predicted_m FROM predictions WHERE run_id = ? AND split = ?",
+                               (run_id, split)).fetchone()
+    connection.close()
+    if found is None:
+        raise KeyError(f"No {split} predictions for '{run_id}'")
+    times = pd.to_datetime(np.frombuffer(found[0], dtype='int64'), utc=True)
+    return pd.DataFrame({'observed_m': np.frombuffer(found[1], dtype='float32'),
+                         'predicted_m': np.frombuffer(found[2], dtype='float32')},
+                        index = pd.DatetimeIndex(times, name='issue_time_utc'))
+
+
+def load_model_from_db(run_id, path = None):
+    """Rebuilds a saved model from the database. The bytes are an ordinary .keras file, so Keras needs them on disk briefly."""
+    connection = open_db(path)
+    found = connection.execute("SELECT model_keras FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    connection.close()
+    if found is None or found[0] is None:
+        raise KeyError(f"No saved model for '{run_id}'")
+    with tempfile.TemporaryDirectory() as folder:
+        model_file = Path(folder) / 'model.keras'
+        model_file.write_bytes(found[0])
+        return load_model(model_file)
+
+
+def merge_databases(target, source):
+    """Copies every run in the source database into the target. Runs already in the target are left alone."""
+    open_db(target).close()
+    open_db(source).close()
+    connection = sqlite3.connect(target, timeout = 120)
+    connection.execute("ATTACH DATABASE ? AS incoming", (str(source),))
+    with connection:
+        for table in ['runs', 'predictions', 'test_scores', 'update_curve']:
+            # Columns are named because databases that were upgraded can have them in a different order
+            columns = ', '.join(info[1] for info in connection.execute(f"PRAGMA table_info({table})"))
+            connection.execute(f"INSERT OR IGNORE INTO {table} ({columns}) SELECT {columns} FROM incoming.{table}")
+    connection.close()
+
+
 # ---------------------------------------------------------------- one model
 
 class EpochTimer(keras.callbacks.Callback):
@@ -2670,19 +2998,95 @@ def save_checkpoint_html(path, run_name, datetime_index, lead_hrs, observed, pre
 
 def save_test_results(model, test, cfg, run_name, run_dir, row):
     """Evaluates a model on the TESTING set and saves the results in their own files. They are never printed, and only
-    the VAL+TEST report shows them, so nobody sees testing results by accident while still choosing settings."""
+    the VAL+TEST report shows them, so nobody sees testing results by accident while still choosing settings.
+    Returns (metrics, predictions, observed water level), or None if there are no testing rows."""
     if len(test['target_array']) == 0:
-        return
-    metrics, predictions = evaluate_model(model, test['input_array'], test['target_array'], verbose = False)
-    save_predictions_csv(run_dir / f"{run_name}_test_predictions.csv", test['datetime_index'], cfg['lead_hrs'],
-                         test['target_array'], predictions)
-    test_row = {'session': row['session'], 'experiment': row['experiment'], 'run_name': run_name,
-                'lead_hrs': cfg['lead_hrs'], 'model_num': row['model_num'], 'test_rows': len(test['target_array']),
-                'test_files': ';'.join(cfg['test_files'])}
-    for name in metrics:
-        test_row[name] = metrics[name]
-    pd.DataFrame([test_row]).to_csv(run_dir / f"{run_name}_test_results.csv", index=False)
-    append_csv(test_row, f"{OUT_DIR}/all_test_results.csv")
+        return None
+    metrics, predictions = evaluate_model(model, test['input_array'], test['target_array'], verbose = False,
+                                          target_offset = test['target_offset'])
+    observed = test['target_array'] + test['target_offset']
+    if WRITE_RUN_FILES:
+        save_predictions_csv(run_dir / f"{run_name}_test_predictions.csv", test['datetime_index'], cfg['lead_hrs'],
+                             observed, predictions)
+        test_row = {'session': row['session'], 'experiment': row['experiment'], 'run_name': run_name,
+                    'lead_hrs': cfg['lead_hrs'], 'model_num': row['model_num'], 'test_rows': len(test['target_array']),
+                    'test_files': ';'.join(cfg['test_files'])}
+        for name in metrics:
+            test_row[name] = metrics[name]
+        pd.DataFrame([test_row]).to_csv(run_dir / f"{run_name}_test_results.csv", index=False)
+        append_csv(test_row, f"{OUT_DIR}/all_test_results.csv")
+    return metrics, predictions, observed
+
+
+class UpdateCheckpoints(keras.callbacks.Callback):
+    """Scores the model at set update counts during training, so setups can be compared after the same amount of training."""
+    def __init__(self, budgets, score):
+        super().__init__()
+        self.budgets, self.score = sorted(budgets), score
+        self.updates, self.rows = 0, []
+
+    def on_train_batch_end(self, batch, logs=None):
+        self.updates += 1
+        if self.updates in self.budgets:
+            self.rows.append(self.score(self.updates))
+        if self.updates >= self.budgets[-1]:
+            self.model.stop_training = True
+
+
+def input_group(name):
+    """Which input a column belongs to: 'wl_t-24' -> 'wl'"""
+    return split_column_name(name)[0]
+
+
+def train_update_curve(experiment, cfg, model_num, train, val, session_id, budgets):
+    """Trains with no validation, stopping or weight selection, and scores the current weights at each update count.
+    Scores cover the model as it is and with each input group held at its average (ablation). Saved in the update_curve table."""
+    seed = cfg['seed'] + model_num - 1
+    keras.backend.clear_session()
+    keras.utils.set_random_seed(seed)
+    x_train, y_train, x_val, y_val = train['input_array'], train['target_array'], val['input_array'], val['target_array']
+    model = build_model(cfg, x_train, train['input_columns'])
+    batch_size = resolve_batch_size(cfg, len(x_train))
+    groups = sorted(set(input_group(c) for c in val['input_columns']))
+    high = y_val >= np.quantile(y_val, .95)
+
+    def predict(x):
+        return model.predict(x, batch_size = 16384, verbose = 0).ravel()
+
+    def score(updates):
+        p = predict(x_val)
+        e = y_val - p
+        row = dict(updates = updates, rmse = float(np.sqrt(np.mean(e ** 2))), cf_15cm = float(np.mean(np.abs(e) <= .15) * 100),
+                   r2 = float(1 - np.sum(e ** 2) / np.sum((y_val - y_val.mean()) ** 2)), rmse_top5 = float(np.sqrt(np.mean(e[high] ** 2))),
+                   jagged_cm = jaggedness_cm(val['datetime_index'], p))
+        ablation = {}
+        for group in groups:
+            held = x_val.copy()
+            columns = [i for i, c in enumerate(val['input_columns']) if input_group(c) == group]
+            held[:, columns] = x_val[:, columns].mean(axis = 0)
+            q = predict(held)
+            ablation[group] = dict(rmse = float(np.sqrt(np.mean((y_val - q) ** 2))), jagged_cm = jaggedness_cm(val['datetime_index'], q))
+        row['ablation'] = ablation
+        return row
+
+    checkpoints = UpdateCheckpoints(budgets, score)
+    updates_per_epoch = int(np.ceil(len(x_train) / batch_size))
+    start = time.perf_counter()
+    model.fit(x_train, y_train, epochs = budgets_epochs(budgets, updates_per_epoch), batch_size = batch_size, callbacks = [checkpoints], verbose = 0)
+    seconds = time.perf_counter() - start
+    connection = open_db()
+    with connection:
+        for row in checkpoints.rows:
+            connection.execute("INSERT OR REPLACE INTO update_curve VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                               (session_id, experiment['name'], experiment['fingerprint'], cfg['lead_hrs'], seed, row['updates'], row['rmse'], row['cf_15cm'], row['r2'],
+                                row['rmse_top5'], row['jagged_cm'], json.dumps(row['ablation']), ';'.join(cfg['val_files']), seconds))
+    connection.close()
+    return f"{experiment['name']}_{cfg['lead_hrs']}h_seed{seed}: {checkpoints.rows[-1]['rmse'] * 100:.2f} cm at {budgets[-1]:,} updates, {seconds / 60:.1f} min"
+
+
+def budgets_epochs(budgets, updates_per_epoch):
+    """Enough epochs to reach the largest update count"""
+    return int(np.ceil(max(budgets) / updates_per_epoch)) + 1
 
 
 def train_one_model(experiment, cfg, model_num, train, val, test, session_id, session_dir, data_fingerprints):
@@ -2691,7 +3095,8 @@ def train_one_model(experiment, cfg, model_num, train, val, test, session_id, se
     run_name = make_run_name(cfg, model_num)
     seed = cfg['seed'] + model_num - 1
     run_dir = Path(session_dir) / experiment['name'] / f"{cfg['lead_hrs']}h" / f"m{model_num}"
-    os.makedirs(run_dir, exist_ok=True)
+    if WRITE_RUN_FILES:
+        os.makedirs(run_dir, exist_ok=True)
 
     # Everything about this model goes in its results row, so a result can never be mixed up with another config
     row = {'session': session_id, 'experiment': experiment['name'], 'run_name': run_name,
@@ -2734,53 +3139,63 @@ def train_one_model(experiment, cfg, model_num, train, val, test, session_id, se
         keras.backend.clear_session()      # fresh model every time
         keras.utils.set_random_seed(seed)  # sets the Python (random), NumPy and TensorFlow seeds: same seed = repeatable results
 
-        model = build_model(cfg, x_train)
+        model = build_model(cfg, x_train, train['input_columns'])
+        batch_size = resolve_batch_size(cfg, len(x_train))
+        row['updates_per_epoch'] = int(np.ceil(len(x_train) / batch_size))
         saved['architecture'] = describe_model(model, x_train.shape[1])
-        with open(run_dir / f"{run_name}_config.json", 'w') as fh:
-            json.dump(saved, fh, indent=2)
+        if WRITE_RUN_FILES:
+            with open(run_dir / f"{run_name}_config.json", 'w') as fh:
+                json.dump(saved, fh, indent=2)
 
         epoch_timer = EpochTimer()
-        early_stopping = EarlyStopping(monitor = 'val_loss', patience = cfg['patience'], min_delta = cfg['min_delta'],
-                                       restore_best_weights = True)
-        # Checkpoint to the local disk while training (fast), then copy the best model to the run folder once
-        local_model_file = os.path.join(tempfile.gettempdir(), f"tmp_{run_name}.keras")
-        checkpoint = ModelCheckpoint(local_model_file, monitor = 'val_loss', save_best_only = True, mode = 'min')
+        local_model_file = os.path.join(tempfile.gettempdir(), f"tmp_{session_id}_{run_name}.keras")
+        # Keras keeps the weights of the last epoch that beat the best val loss by at least min_delta, and restores them at the end.
+        # A cosine run has patience 0: it never stops early, but still gets those best weights back.
+        early_stopping = EarlyStopping(monitor = 'val_loss', patience = cfg['patience'] if cfg['patience'] > 0 else cfg['epochs'] + 1,
+                                       min_delta = cfg['min_delta'], restore_best_weights = True)
+        callbacks = [early_stopping, epoch_timer]
+        if cfg['lr_schedule'] == 'plateau':
+            callbacks.append(keras.callbacks.ReduceLROnPlateau(monitor = 'val_loss', factor = cfg['lr_factor'],
+                                                               patience = cfg['lr_patience'], min_lr = cfg['lr_min']))
 
         start = time.perf_counter()
         model_history = model.fit(x_train, y_train,
                                   validation_data = (x_val, y_val),
                                   epochs = cfg['epochs'],
-                                  batch_size = len(x_train),
+                                  batch_size = batch_size,
                                   validation_batch_size = len(x_val),
-                                  callbacks = [early_stopping, checkpoint, epoch_timer],
+                                  callbacks = callbacks,
                                   verbose = 0)
         train_seconds = time.perf_counter() - start
-        shutil.copy(local_model_file, run_dir / f"{run_name}_model.keras")
+        model.save(local_model_file)  # after the restore, so the scores, the saved model and best_epoch all describe the same weights
         history = pd.DataFrame(model_history.history)
         history['epoch_seconds'] = epoch_timer.seconds
-        history.to_csv(run_dir / f"{run_name}_history.csv", index_label='epoch')
 
-        # ---- Metrics on the validation set ----
-        metrics, predictions = evaluate_model(model, x_val, y_val, verbose = False)
+        # ---- Metrics on the validation set (always water level, also for surge models) ----
+        metrics, predictions = evaluate_model(model, x_val, y_val, verbose = False, target_offset = val['target_offset'])
+        y_val_level = y_val + val['target_offset']
 
         # ---- Testing set: saved separately, never printed ----
-        save_test_results(model, test, cfg, run_name, run_dir, row)
+        test_results = save_test_results(model, test, cfg, run_name, run_dir, row)
 
         # ---- Plots and predictions ----
         start_saving = time.perf_counter()
-        plot_model_loss(model_history, run_dir / f"{run_name}_loss.png", legend_location = 'upper right', show = False)
-        plot_model_predictions(y_val, predictions, f'{run_name}: Observed vs Predicted', 'Index',
-                               'Elevation in meters (NAVD88)', run_dir / f"{run_name}_obsvspred.png", show = False)
-        save_predictions_csv(run_dir / f"{run_name}_predictions.csv", val['datetime_index'], cfg['lead_hrs'],
-                             y_val, predictions)
-        checkpoint_dir = Path(session_dir) / 'checkpoints'
-        os.makedirs(checkpoint_dir, exist_ok=True)
-        save_in_background(f"checkpoint page {run_name}", save_checkpoint_html, checkpoint_dir / f"{run_name}.html",
-                           run_name, val['datetime_index'], cfg['lead_hrs'], y_val, predictions, metrics, session_id)
+        if WRITE_RUN_FILES:
+            shutil.copy(local_model_file, run_dir / f"{run_name}_model.keras")
+            history.to_csv(run_dir / f"{run_name}_history.csv", index_label='epoch')
+            plot_model_loss(model_history, run_dir / f"{run_name}_loss.png", legend_location = 'upper right', show = False)
+            plot_model_predictions(y_val_level, predictions, f'{run_name}: Observed vs Predicted', 'Index',
+                                   'Elevation in meters (NAVD88)', run_dir / f"{run_name}_obsvspred.png", show = False)
+            save_predictions_csv(run_dir / f"{run_name}_predictions.csv", val['datetime_index'], cfg['lead_hrs'],
+                                 y_val_level, predictions)
+            checkpoint_dir = Path(session_dir) / 'checkpoints'
+            os.makedirs(checkpoint_dir, exist_ok=True)
+            save_in_background(f"checkpoint page {run_name}", save_checkpoint_html, checkpoint_dir / f"{run_name}.html",
+                               run_name, val['datetime_index'], cfg['lead_hrs'], y_val_level, predictions, metrics, session_id)
         saving_seconds = time.perf_counter() - start_saving
 
         row['status'] = 'ok'
-        row['best_epoch'] = int(np.argmin(model_history.history['val_loss']))
+        row['best_epoch'] = int(early_stopping.best_epoch)
         row['epochs_trained'] = len(model_history.history['loss'])
         row['best_val_loss'] = float(model_history.history['val_loss'][row['best_epoch']])
         row['train_loss_at_best'] = float(model_history.history['loss'][row['best_epoch']])
@@ -2792,14 +3207,20 @@ def train_one_model(experiment, cfg, model_num, train, val, test, session_id, se
         print(f"  {run_name}: RMSE {metrics['rmse'] * 100:.1f} cm | within ±15 cm {metrics['cf_15cm']:.1f}% | "
               f"best epoch {row['best_epoch']} of {row['epochs_trained']} | "
               f"trained in {train_seconds / 60:.1f} min ({row['seconds_per_epoch']:.3f} s/epoch), plots {saving_seconds:.0f} s")
-        append_csv(row, f"{OUT_DIR}/all_results.csv")  # add to the master CSV right away
+        if WRITE_RUN_FILES:
+            append_csv(row, f"{OUT_DIR}/all_results.csv")  # add to the master CSV right away
+        save_run_to_db(row, cfg, saved, history, local_model_file, val, y_val_level, predictions, test, test_results)
 
     except Exception as e:
         # One broken model shouldn't stop the others
         traceback.print_exc()
         print(f"⚠ {run_name} FAILED, moving on.")
         row['status'] = f"FAILED: {e}"
-        append_csv(row, f"{OUT_DIR}/failed_runs.csv")
+        if WRITE_RUN_FILES:
+            append_csv(row, f"{OUT_DIR}/failed_runs.csv")
 
-    pd.DataFrame([row]).to_csv(run_dir / f"{run_name}_results.csv", index=False)
+    if WRITE_RUN_FILES:
+        pd.DataFrame([row]).to_csv(run_dir / f"{run_name}_results.csv", index=False)
+    if 'local_model_file' in locals() and os.path.exists(local_model_file):
+        os.remove(local_model_file)
     return row

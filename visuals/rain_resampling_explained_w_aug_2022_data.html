@@ -2317,4 +2317,45 @@ scales:{x:xs,y:{beginAtZero:true,max:3,afterFit:fitY,grid:{color:grid},ticks:{co
 function row(m){const v=calc(m);let html='';for(let h=1;h<R.length;h++){const s=v.filter((_,i)=>hr[i]===h).reduce((a,b)=>a+b,0);const ok=Math.abs(s-R[h])<0.01;const c=ok?'var(--text-success)':'var(--text-danger)';html+='<div class="hcell"><div style="color:var(--text-muted)">'+pad(H0+h)+':00</div><div class="v">'+R[h].toFixed(1)+'</div><div style="color:'+c+'"><i class="ti '+(ok?'ti-check':'ti-x')+'" aria-hidden="true"></i> '+s.toFixed(1)+'</div></div>';}document.getElementById('row').innerHTML=html;}
 row('rescale');
 document.querySelectorAll('.mbtn').forEach(b=>b.onclick=()=>{document.querySelectorAll('.mbtn').forEach(x=>x.classList.remove('on'));b.classList.add('on');ch.data.datasets[1].data=calc(b.dataset.m);ch.update();row(b.dataset.m);});
-</script></div></body></html>
+</script>
+<section id="info" style="margin-top:2rem;padding-top:1rem;border-top:1px solid var(--text-muted,#898781);font-size:14px;line-height:1.55;color:var(--text-primary,inherit)">
+<style>#info h2{font-size:17px;margin:0 0 .5rem}#info h3{font-size:15px;margin:1.2rem 0 .3rem}#info p{margin:0 0 .6rem}#info ul{margin:0 0 .6rem;padding-left:1.2rem}#info li{margin-bottom:.3rem}#info .scroll{overflow-x:auto}#info table{border-collapse:collapse;font-size:13px;min-width:520px}#info th,#info td{text-align:left;vertical-align:top;padding:5px 12px 5px 0;border-bottom:1px solid var(--text-muted,#898781)}</style>
+<h2>Info</h2>
+<h3>What this page shows</h3>
+<p>The model needs rain every 6 minutes, but the rain file only has one total per hour. This page uses a real storm (station PKV, Aug 29, 2022) to compare three ways of spreading an hourly total across 10 six-minute bars.</p>
+<h3>How to read it</h3>
+<ul>
+<li><b>Top chart:</b> the measured hourly totals.</li>
+<li><b>Bottom chart, blue bars:</b> the 6-minute rain from the method you pick with the buttons. The two blue shades separate the hours.</li>
+<li><b>Dashed orange line:</b> the straight line drawn between hourly totals, divided by 10. It's the starting shape.</li>
+<li><b>Row of numbers at the bottom:</b> each hour's measured total and what its 10 bars add up to. A check means they match.</li>
+</ul>
+<h3>The three methods</h3>
+<ul>
+<li><b>Uniform ÷10:</b> every bar is the hour's total divided by 10. The totals are right, but rain jumps sharply when the hour changes.</li>
+<li><b>Linear ÷10:</b> the bars follow the sloped line. It's smooth, but the bars don't add up to the measured total, so rain is gained or lost. The red marks in the bottom row show this.</li>
+<li><b>Linear + rescale (what the model uses):</b> keeps the sloped shape, then scales each hour's bars so they add up to the measured total. It's smooth and the totals are right.</li>
+</ul>
+<p>Within an hour, the slope is only an estimate of when the rain fell. Only the hourly total is measured. An hour with no rain stays at zero.</p>
+<h3>This page doesn't match the training code on timing</h3>
+<p>The totals and the rescale idea match <code>hourly_rain_to_6min</code> in <code>code/wl_functions.py</code>, but the timing doesn't. For the same storm, using local time:</p>
+<div class="scroll"><table>
+<tr><th>File reading</th><th>This page draws it at</th><th>Training code uses</th></tr>
+<tr><td>13:00 = 15.24 mm</td><td>12:06–13:00, ramping up from the previous hour (0.28 to 2.77 mm)</td><td>13:00–13:54, ramping toward the next hour (1.73 to 1.32 mm)</td></tr>
+<tr><td>15:00 = 17.02 mm</td><td>14:06–15:00 (1.39 to 2.01 mm)</td><td>15:00–15:54 (2.79 to 0.62 mm)</td></tr>
+</table></div>
+<p>So this page treats a reading as the hour <b>ending</b> at its timestamp, while the code treats it as the hour <b>starting</b> there, about one hour later. This is the open question of whether 1 PM means 12–1 or 1–2, marked for Juliet in the code. A comment in the code says the 5 PM value covers roughly 4:53–5:53 PM. That isn't confirmed here, so don't treat either the page or the code as settled.</p>
+<h3>Why the timing matters</h3>
+<ul>
+<li>If the readings really cover the hour before their timestamp, the training code places rain about an hour too late.</li>
+<li>In the code, a 6-minute value depends on the next hour's total through the slope. That's why the <code>reported</code> rain setting stops 2 hours before the forecast is issued, and why <code>to_now</code> can include a little future information.</li>
+</ul>
+<h3>Where the data came from</h3>
+<ul>
+<li><b>Source:</b> Iowa Environmental Mesonet (IEM) hourly precipitation, station PKV, in <code>data/Rain_2022_Iowia.csv</code>. The file is in inches; this page shows mm (1 in = 25.4 mm).</li>
+<li><b>Time:</b> this page shows the file's local Central time. The training code converts it to UTC.</li>
+<li><b>Page values:</b> they're typed into the page, not read from the file. All 8 hourly totals match the file.</li>
+<li><b>Hours missing from the rain files:</b> 705 in 2022, 230 in 2023 and 1,213 in 2024, and none of the three has Dec 31. The training code leaves these as missing and drops the affected rows. It doesn't assume zero rain.</li>
+<li><b>Page history:</b> added by Ayesha on 2026-10-02. This Info section was added on 2026-11-05; the charts weren't changed.</li>
+</ul>
+</section></div></body></html>

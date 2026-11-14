@@ -18,6 +18,19 @@ dropout,0.15;0.1,QUICK CHECK: changed from the real config
 activation,relu,relu | tanh | sigmoid
 epochs,5,QUICK CHECK: changed from the real config
 patience,50,early stopping patience
-min_delta,0.001,early stopping: smallest val loss drop that counts as an improvement
+min_delta,0,early stopping: smallest val loss drop that counts as an improvement
 n_models,3,models per lead time; the report shows each one and their average
 seed,42,"seed of model 1; model 2 uses seed+1, and so on"
+batch_size,full,"rows per weight update: full (one update per epoch) or a whole number"
+learning_rate,0.001,"Adam starting learning rate (0.001 is the Keras default)"
+lr_schedule,none,"none | plateau (cut when val loss stalls) | cosine (smooth drop over all epochs, no early stopping)"
+lr_factor,0,"plateau only: multiply the learning rate by this at each cut; 0 otherwise"
+lr_patience,0,"plateau only: epochs without improvement before a cut; 0 otherwise"
+lr_min,0,"plateau and cosine: lowest learning rate; 0 when lr_schedule is none"
+l2,0,"L2 weight penalty on hidden layers (0 = off)"
+target,water_level,"water_level | surge (target only) | surge_and_inputs (target and past station water level); surge needs a tide file"
+step_minutes,6,"time step of rows and inputs: 6 | 60"
+dropconnect,0,"share of hidden layer connections dropped while training (0 = off)"
+wind_init_scale,1,"multiplies the starting weights from wind inputs to the first hidden layer (1 = normal, 0 = start at zero)"
+wind_average_minutes,0,"average wind over the past this many minutes: 0 (off) | 60"
+wind_inputs,as_is,"as_is | match_wl (scale wind so its spread equals water level's; needs normalize no) | none (no wind inputs)"

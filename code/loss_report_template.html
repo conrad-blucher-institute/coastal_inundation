@@ -1,0 +1,153 @@
+<title>Loss Curve Detour</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one reading column, the loss graph first, then the evidence on what's behind its shape. Same look as the other model pages. */
+:root{--bg:#f7f9f9;--fg:#10201f;--muted:#4e6160;--line:#d5dddc;--val:#2a78d6;--train:#eb6834;--third:#1baf7a;--fourth:#8a5cc4;--active:#10201f;--on-active:#f7f9f9;--sans:"IBM Plex Sans",system-ui,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--val:#3987e5;--train:#d95926;--third:#199e70;--fourth:#a17fdc;--active:#e6eeed;--on-active:#121a1a;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121a1a;--fg:#e6eeed;--muted:#a3b4b2;--line:#2d3b3a;--val:#3987e5;--train:#d95926;--third:#199e70;--fourth:#a17fdc;--active:#e6eeed;--on-active:#121a1a;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--sans);margin:0}
+main{max-width:1000px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:18px}
+main>*{min-width:0}
+h1{font-size:30px;line-height:1.15;font-weight:600;margin:0;text-wrap:balance}
+h2{font-size:20px;line-height:1.25;font-weight:600;margin:26px 0 0;text-wrap:balance}
+h3{font-size:15px;font-weight:600;margin:14px 0 0}
+p{margin:0;max-width:72ch}.sub{color:var(--muted)}
+ul{margin:0;padding-left:20px;max-width:72ch;display:grid;gap:6px}
+.chart{width:100%;height:460px}
+.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button{font:500 13px var(--sans);padding:6px 10px;border:1px solid var(--line);background:transparent;color:var(--fg);border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:var(--active);color:var(--on-active);border-color:var(--active)}
+button:focus-visible{outline:2px solid var(--val);outline-offset:2px}
+.label{font-size:12px;color:var(--muted);margin-right:4px}
+code{font:13px var(--mono)}
+.info{border-top:1px solid var(--line);padding-top:8px;display:grid;gap:12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:13px;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{font-weight:600;color:var(--muted)}
+td:first-child,th:first-child{text-align:left}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:8px;vertical-align:baseline}
+a{color:var(--val)}
+</style>
+<main>
+<header style="display:grid;gap:8px">
+<h1>Is the loss curve showing double descent?</h1>
+<p class="sub">Port Lavaca, no POC, not normalized. Training loss keeps falling while validation dips, rises and, at some leads, falls again.</p>
+</header>
+
+<h2>The shape matches epoch-wise double descent, and wind isn't the cause</h2>
+<ul>
+<li><b>The shape is there.</b> Validation bottoms out at about 1,000 to 2,000 updates, rises by 1 to 3 cm by about 2,000 to 8,000 updates, and comes back down at 6 to 24 h. Training loss keeps falling throughout.</li>
+<li><b>The classic explanation doesn't fit well.</b> That peak sits where a model only just fits its training data. Here, training RMSE is still about 8 to 10 cm at the peak, so the model is nowhere near fitting the data exactly.</li>
+<li><b>Wind's scale is ruled out.</b> Wind varies 13 to 25 times as much as water level in raw inputs, which made it the first suspect. But the detour stays when wind is rescaled to water level's spread, and even when there's no wind at all. Only full normalization removes it.</li>
+<li><b>What's left is water level's offset, untested.</b> Normalizing also subtracts each input's mean. Raw water level averages <span class="wl-mean"></span> m with a spread of only <span class="wl-sd"></span> m, so every water level input carries a large shared offset. That still fits the Heckel and Yilmaz idea of parts of a model learning at different speeds, with the offset rather than wind as the slow or fast part.</li>
+</ul>
+
+<h2>The detour test at 24 h</h2>
+<p class="sub">Validation RMSE after every epoch, with no early stopping, averaged over 3 seeds. Each setup trained for 257 epochs. The no-wind setup has more rows because rows missing wind aren't dropped, so it reaches about 44,000 updates.</p>
+<div class="chart" id="c-detour" role="img" aria-label="Validation RMSE against updates for four setups: raw, wind rescaled, no wind, normalized"></div>
+<div class="scroll"><table id="t-detour"><thead><tr><th>Setup</th><th>First dip (cm)</th><th>Peak (cm)</th><th>Rise (cm)</th><th>Peak at (updates)</th><th>Best kept (cm)</th></tr></thead><tbody></tbody></table></div>
+<ul>
+<li><b>Rescaling wind fixes the score, not the detour.</b> The best weights reach about the normalized score, but validation still rises after the first dip, peaking earlier than with raw wind.</li>
+<li><b>Without wind, the detour is still there.</b> It's smaller, on a model 3.1 cm worse than with raw wind and 3.6 cm worse than normalized, so wind is worth keeping.</li>
+<li><b>The practical answer is unchanged:</b> normalize, or use enough patience to get past the rise. In raw runs, 2 of 3 seeds ended the second descent slightly below the first dip.</li>
+</ul>
+
+<h2>The loss graph</h2>
+<p class="sub">Each thin line is one seed. Diamonds mark the weights early stopping kept. The dashed line comes from separate 5-seed runs that kept training to 32,000 updates. Training loss is measured with dropout on, so it can sit above validation.</p>
+<div class="controls" id="leads"><span class="label">Lead</span></div>
+<div class="controls" id="units"><span class="label">Units</span></div>
+<div class="chart" id="c-loss" role="img" aria-label="Training and validation loss against updates for the chosen lead"></div>
+<ul>
+<li><b>6 h shows the whole path in one run,</b> because those models happened not to stop at the first dip. They trained for 46,000 to 61,000 updates.</li>
+<li><b>At 12 to 48 h, early stopping ended training during or just after the rise.</b> Only the dashed line shows what happened next.</li>
+<li><b>The second descent doesn't always beat the first dip.</b> By 32,000 updates it does at 6 and 24 h and falls short at 12 and 18 h. At 48 h there's no second descent: error keeps climbing to 32,000 updates.</li>
+</ul>
+
+<h2>What the model relies on during the detour</h2>
+<p>Each line shows how much RMSE rises when one input is held at its average, at that point in training. Validation error peaks around the point where the model leans most on wind and least on water level. Later it shifts back toward water level. Normalized models settle quickly and don't make this shift. The detour test shows this shift comes along with the detour rather than causing it, since the detour also happens with no wind.</p>
+<div class="controls" id="setups"><span class="label">Setup</span></div>
+<div class="chart" id="c-hold" role="img" aria-label="RMSE increase from holding each input at its average, against updates"></div>
+
+<h2>What would test it next</h2>
+<ul>
+<li><b>Subtract water level's mean without rescaling anything.</b> If the offset is the cause, the detour should vanish.</li>
+<li><b>Repeat the detour test at 6, 12 and 48 h.</b> It has only been run at 24 h.</li>
+</ul>
+
+<section class="info">
+<h2>Info</h2>
+<h3>Where the numbers come from</h3>
+<p>Thin lines come from <code>history_json</code> in the <code>runs</code> table of <code>Documents/wl_experiments/results.sqlite</code>. At 24 h they're <code>init_base_wind1</code>, and at other leads <code>cmp_base_raw</code>. The dashed line and the second chart come from the <code>update_curve</code> table, experiments <code>upd_base_raw</code> and <code>upd_base_norm</code>. The detour test is <code>detour_raw</code>, <code>detour_wind_match</code>, <code>detour_no_wind</code> and <code>detour_norm</code> in <code>runs</code>, from <code>configs/batches/2026-11-07_detour/</code>; wind rescaling uses the <code>wind_inputs</code> setting. <code>code/make_loss_report.py</code> builds this page. Testing data isn't shown.</p>
+<h3>Data and model</h3>
+<ul>
+<li><b>Training:</b> <code>NOAA_PortLavaca2022_wl_u_vwind_6min.csv</code>.</li>
+<li><b>Validation at 24 h:</b> <code>NOAA_PortLavaca2023_wl_u_vwind_6min.csv</code>.</li>
+<li><b>Validation for thin lines at other leads:</b> <code>PortLavaca2023(fixed)_just_wl_u_vwind_6min.csv</code>. It has false readings that raise its loss, so thin lines there sit above the dashed NOAA line. Compare their shape, not their height.</li>
+<li><b>Model:</b> 24 h lookback, 1 hidden layer of 20 neurons, batch 512, learning rate 0.001, dropout 0.15, 0.1, 0.1, 0.2 and 0.15 at the five leads, patience 50.</li>
+<li><b>Spread of the raw training inputs (SD):</b> <span id="scales"></span>.</li>
+</ul>
+<h3>What the terms mean</h3>
+<ul>
+<li><b>Loss:</b> mean squared error in m². The RMSE view is its square root in cm.</li>
+<li><b>Update:</b> one change to the weights, from one batch.</li>
+<li><b>Holding an input:</b> replacing that input with its average and scoring the same model, without retraining.</li>
+<li><b>Epoch-wise double descent:</b> validation error falls, rises, then falls again as one model trains longer.</li>
+</ul>
+<h3>References</h3>
+<ul>
+<li>Nakkiran et al., <a href="https://arxiv.org/abs/1912.02292">Deep Double Descent: Where Bigger Models and More Data Hurt</a>.</li>
+<li>Heckel and Yilmaz, <a href="https://arxiv.org/abs/2007.10099">Early Stopping in Deep Networks: Double Descent and How to Eliminate It</a>.</li>
+</ul>
+<h3>Limits</h3>
+<ul>
+<li>Training loss is averaged over each epoch with dropout on, while validation is measured after the epoch without it. The two aren't directly comparable in height.</li>
+<li>The link between wind reliance and the rise comes from 7 checkpoints, and it's a correlation. Holding an input also isn't the same as retraining without it.</li>
+<li>The detour test is at 24 h only, with 3 seeds per setup. "Peak" is the highest validation point between the first dip and 16,000 updates.</li>
+<li>All of this uses one training year and one validation year. The rise could partly reflect differences between 2022 and 2023.</li>
+</ul>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.1.1/plotly.min.js"></script>
+<script>
+const D=__DATA__;
+const LEADS=[6,12,18,24,48],BUDGETS=[500,1000,2000,4000,8000,16000,32000];
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let lead=24,unit='rmse',setup='upd_base_raw';
+const conv=v=>unit==='rmse'?Math.sqrt(v)*100:v;
+function layout(y,x,extra={}){const f=css('--fg'),g=css('--line'),m=css('--muted');return Object.assign({paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{family:'IBM Plex Sans, system-ui, sans-serif',color:f,size:13},margin:{l:64,r:16,t:48,b:54},hoverlabel:{font:{family:'IBM Plex Sans, system-ui, sans-serif'}},legend:{orientation:'h',y:1.02,x:0,yanchor:'bottom',font:{color:f}},xaxis:Object.assign({title:{text:x,font:{color:m}},gridcolor:g,linecolor:g,tickfont:{color:m},automargin:true},extra.xaxis||{}),yaxis:Object.assign({title:{text:y,font:{color:m}},gridcolor:g,linecolor:g,zeroline:false,tickfont:{color:m},automargin:true},extra.yaxis||{})},extra.top||{})}
+const CFG={displayModeBar:false,responsive:true};
+function drawLoss(){const q=D.histories.filter(h=>h.lead===lead),t=[],noaa=q[0].noaa,valName=noaa?'Validation, NOAA 2023':'Validation, local 2023 file';
+ q.forEach((h,i)=>{const x=h.train.map((_,k)=>(k+1)*h.per_epoch);
+  t.push({x,y:h.train.map(conv),mode:'lines',name:'Training (dropout on)',legendgroup:'train',showlegend:i===0,line:{color:css('--train'),width:1.5},hovertemplate:'Training, seed '+h.seed+'<br>%{x:,} updates: %{y:.2f}<extra></extra>'});
+  t.push({x,y:h.val.map(conv),mode:'lines',name:valName,legendgroup:'val',showlegend:i===0,line:{color:css('--val'),width:1.5},hovertemplate:'Validation, seed '+h.seed+'<br>%{x:,} updates: %{y:.2f}<extra></extra>'});
+  t.push({x:[(h.best+1)*h.per_epoch],y:[conv(h.val[h.best])],mode:'markers',name:'Weights kept',legendgroup:'kept',showlegend:i===0,marker:{symbol:'diamond',size:11,color:css('--fg'),line:{color:css('--bg'),width:2}},hovertemplate:'Kept, seed '+h.seed+'<br>%{x:,} updates: %{y:.2f}<extra></extra>'})});
+ const c=D.curve.filter(r=>r.e==='upd_base_raw'&&r.lead===lead).sort((a,b)=>a.updates-b.updates);
+ t.push({x:c.map(r=>r.updates),y:c.map(r=>unit==='rmse'?r.rmse:(r.rmse/100)**2),mode:'lines+markers',name:'Validation without stopping, NOAA 2023, 5 seeds',line:{color:css('--fg'),width:2,dash:'dash'},marker:{size:8,color:css('--fg')},hovertemplate:'No stopping, 5-seed average<br>%{x:,} updates: %{y:.2f}<extra></extra>'});
+ const all=t.flatMap(s=>s.y).filter(v=>isFinite(v)).sort((a,b)=>a-b),lo=all[0];
+ const range=unit==='rmse'?[Math.max(0,lo-1),lo+11]:[0,Math.pow((Math.sqrt(lo)*100+11)/100,2)];
+ Plotly.react('c-loss',t,layout(unit==='rmse'?'RMSE (cm)':'Loss (MSE, m²)','Updates (log scale)',{xaxis:{type:'log',range:[2,4.85],tickvals:[100,300,1000,3000,10000,30000],ticktext:['100','300','1k','3k','10k','30k']},yaxis:{range},top:{title:{text:lead+' h. The first epochs start off the top of the chart.',x:0,font:{size:13},y:.99},margin:{l:64,r:16,t:88,b:54}}}),CFG)}
+function drawHold(){const c=D.curve.filter(r=>r.e===setup&&r.lead===lead).sort((a,b)=>a.updates-b.updates),L=[{k:'wl',name:'Hold Port Lavaca water level',col:'--third'},{k:'uwind',name:'Hold wind u',col:'--val'},{k:'vwind',name:'Hold wind v',col:'--train'}];
+ const t=L.map(s=>({x:c.map(r=>r.updates),y:c.map(r=>r[s.k]),mode:'lines+markers',name:s.name,line:{color:css(s.col),width:2},marker:{size:9,color:css(s.col),line:{color:css('--bg'),width:2}},hovertemplate:s.name+'<br>%{x:,} updates: RMSE rises %{y:.2f} cm<extra></extra>'}));
+ t.push({x:c.map(r=>r.updates),y:c.map(r=>r.rmse),mode:'lines+markers',name:'Validation RMSE',line:{color:css('--fg'),width:2,dash:'dash'},marker:{size:8,color:css('--fg')},hovertemplate:'Validation RMSE<br>%{x:,} updates: %{y:.2f} cm<extra></extra>'});
+ const name=setup==='upd_base_raw'?'No POC, not normalized':'No POC, normalized';
+ Plotly.react('c-hold',t,layout('cm','Updates (log scale)',{xaxis:{type:'log',range:[2.6,4.6],tickvals:BUDGETS,ticktext:BUDGETS.map(u=>u>=1000?(u/1000)+'k':u)},yaxis:{rangemode:'tozero',range:setup==='upd_base_norm'?[0,16]:undefined},top:{title:{text:name+', '+lead+' h, 5-seed averages',x:0,font:{size:13},y:.99},margin:{l:64,r:16,t:72,b:54}}}),CFG)}
+const SETUPS=[{e:'detour_raw',name:'Raw inputs',col:'--train'},{e:'detour_wind_match',name:'Wind rescaled to water level',col:'--val'},{e:'detour_no_wind',name:'No wind',col:'--fourth'},{e:'detour_norm',name:'Normalized',col:'--third'}];
+const avg=a=>a.reduce((s,v)=>s+v,0)/a.length,fmt2=v=>v.toFixed(2);
+function drawDetour(){const t=SETUPS.map(s=>{const q=D.detour.filter(h=>h.e===s.e),n=Math.min(...q.map(h=>h.val.length));
+  return{x:[...Array(n).keys()].map(k=>(k+1)*q[0].per_epoch),y:[...Array(n).keys()].map(k=>avg(q.map(h=>h.val[k]))),mode:'lines',name:s.name,line:{color:css(s.col),width:2},hovertemplate:s.name+'<br>%{x:,} updates: %{y:.2f} cm<extra></extra>'}});
+ Plotly.react('c-detour',t,layout('Validation RMSE (cm)','Updates (log scale)',{xaxis:{type:'log',range:[2.5,4.7],tickvals:[300,1000,3000,10000,30000],ticktext:['300','1k','3k','10k','30k']},yaxis:{range:[7,15]},top:{margin:{l:64,r:16,t:72,b:54}}}),CFG)}
+function fillDetour(){const body=document.querySelector('#t-detour tbody');SETUPS.forEach(s=>{const q=D.detour.filter(h=>h.e===s.e),tr=document.createElement('tr');
+  const cells=[fmt2(avg(q.map(h=>h.dip))),fmt2(avg(q.map(h=>h.peak))),fmt2(avg(q.map(h=>h.peak-h.dip))),Math.min(...q.map(h=>h.peak_at)).toLocaleString()+' to '+Math.max(...q.map(h=>h.peak_at)).toLocaleString(),fmt2(avg(q.map(h=>h.kept)))];
+  tr.innerHTML='<td><span class="swatch" style="background:var('+s.col+')"></span>'+s.name+'</td>'+cells.map(c=>'<td>'+c+'</td>').join('');body.append(tr)})}
+function group(id,vals,get,set,fmt,draw){const box=document.getElementById(id);vals.forEach(v=>{const b=document.createElement('button');b.textContent=fmt(v);b.setAttribute('aria-pressed',v===get());b.onclick=()=>{set(v);[...box.querySelectorAll('button')].forEach(x=>x.setAttribute('aria-pressed',x===b));draw()};box.append(b)})}
+function drawAll(){drawLoss();drawHold();drawDetour()}
+group('leads',LEADS,()=>lead,v=>lead=v,v=>v+' h',drawAll);
+group('units',['rmse','mse'],()=>unit,v=>unit=v,v=>v==='rmse'?'RMSE (cm)':'Loss (MSE)',drawLoss);
+group('setups',['upd_base_raw','upd_base_norm'],()=>setup,v=>setup=v,v=>v==='upd_base_raw'?'Not normalized':'Normalized',drawHold);
+document.getElementById('scales').textContent='water level '+D.scales.wl+' m, wind u '+D.scales.uwind+' m/s, wind v '+D.scales.vwind+' m/s';
+document.querySelectorAll('.wl-mean').forEach(e=>e.textContent=D.scales.wl_mean.toFixed(2));document.querySelectorAll('.wl-sd').forEach(e=>e.textContent=D.scales.wl.toFixed(2));
+fillDetour();
+drawAll();
+try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',drawAll);new MutationObserver(drawAll).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']})}catch(e){}
+</script>
